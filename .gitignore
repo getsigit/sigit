@@ -3,3 +3,4 @@
 /.idea
 issues:*
 /nuget/
+.playwright-mcp/
