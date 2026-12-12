@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.7.12
+
+A small fix to the command line.
 
 ### Fixed
 
