@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/assets/logo.png" alt="siGit Code" width="96">
+  <img src="docs/assets/logo.svg" alt="siGit Code" width="96">
 </p>
 
 <h1 align="center">siGit Code</h1>
 
 <p align="center"><strong>The coding agent that runs where your code lives.</strong></p>
-<p align="center">A modular on-device inference LLM coding agent. Core component of siGit Factory.</p>
+<p align="center">A modular on-device inference coding agent. Core component of siGit Factory.</p>
 
 <p align="center">
   <a href="https://crates.io/crates/sigit"><img src="https://img.shields.io/crates/v/sigit?style=flat-square&labelColor=17211D&color=235843" alt="Crates.io"></a>
