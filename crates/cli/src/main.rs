@@ -6897,6 +6897,41 @@ async fn terminal_browser_login() -> Result<String, String> {
 
 // ── Entry point ──────────────────────────────────────────────────────────────
 
+/// What `sigit --help` prints.
+const USAGE: &str = "\
+siGit Code: a local-first AI coding agent
+
+Usage:
+  sigit                      Start the chat UI in a terminal; speak ACP over
+                             stdio when stdin is not a terminal
+  sigit --acp                Speak ACP over stdio (for editors)
+  sigit run \"<prompt>\"       Run one prompt and exit (also: sigit -p \"<prompt>\")
+  sigit login                Sign in to siGit Code Cloud
+  sigit logout               Sign out
+  sigit whoami               Show the signed-in account
+
+Options for `run`:
+  -p, --prompt <text>        The prompt
+  --cwd <dir>                Working directory
+  --add-dir <dir>            Extra project root (repeatable)
+  --model <tier>             Cloud model tier
+  --resume <session-id>      Continue a saved session
+  --output <format>          text or jsonl
+  --allow-tool <name>        Pre-approve a tool (repeatable)
+  --deny-tool <name>         Deny a tool (repeatable)
+  --mcp-tools-only           Offer only MCP tools
+  --max-tool-rounds <n>      Cap on tool rounds (1 to 500)
+  --quiet                    Print only the final answer
+
+Options for `login`:
+  --paste                    Paste the code back instead of using a browser
+  --password                 Sign in with email and password
+
+Other:
+  -V, --version              Print the version
+  -h, --help                 Print this help
+";
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Account subcommands. The editor launches `sigit login` in an embedded
@@ -6908,6 +6943,11 @@ async fn main() -> anyhow::Result<()> {
             // which release it has without starting a session.
             "--version" | "-V" => {
                 println!("sigit {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            // Same rule as `--version`: usage never starts a session (#299).
+            "--help" | "-h" => {
+                print!("{USAGE}");
                 return Ok(());
             }
             "login" => {
