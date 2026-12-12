@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`sigit --help` and `-h` print usage and exit.** They used to fall through
+  to the session start, so asking for usage launched the TUI, or the ACP
+  server when stdin was not a terminal.
+
 ## 1.7.11
 
 Skills become slash commands, and the terminal UI completes them as you type.
