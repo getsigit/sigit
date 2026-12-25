@@ -84,7 +84,7 @@ jobs:
           {
               "version": "${VERSION}",
               "description": "A modular local inference LLM coding agent. Core component of siGit Factory.",
-              "homepage": "https://sigit.si/code",
+              "homepage": "https://sigitcode.com/",
               "license": "Apache-2.0",
               "architecture": {
                   "64bit": {

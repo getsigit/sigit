@@ -111,4 +111,4 @@ Install [ACP Client](https://marketplace.visualstudio.com/items?itemName=formula
 
 ## Copyright
 
-© 2026 [siGit Code & Deploy](https://sigit.si). See [NOTICE](https://github.com/getsigit/sigit/blob/main/NOTICE) for the rights holder and distributor.
+© 2026 siGit Code & Deploy. See [NOTICE](https://github.com/getsigit/sigit/blob/main/NOTICE) for the rights holder and distributor.

@@ -18,7 +18,7 @@ section: devel
 priority: optional
 maintainer: Seto Elkahfi <seto@sigit.si>
 vendor: Seto Elkahfi, trading as siGit Code & Deploy
-homepage: https://sigit.si/code
+homepage: https://sigitcode.com/
 license: Apache-2.0
 description: |
   siGit Code, a modular local inference LLM coding agent and core
