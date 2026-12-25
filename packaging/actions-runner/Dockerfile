@@ -3,10 +3,10 @@
 # arrives with the job, takes one job and exits, so the image holds no credentials and no
 # registration state.
 #
-# Two targets share one base:
+# Two targets share one base (runner, git, node, pnpm, jq, gh):
 #
-#   actions-runner     runner, git, node, pnpm, jq, gh   (the default)
-#   actions-runner-qa  the above plus browsers, a virtual display, ffmpeg, tauri-driver and xcrs
+#   actions-runner     the base plus a PostgreSQL server, libyaml headers and clang
+#   actions-runner-qa  the base plus browsers, a virtual display, ffmpeg, tauri-driver and xcrs
 #
 #   docker build --target actions-runner    -t actions-runner    packaging/actions-runner
 #   docker build --target actions-runner-qa -t actions-runner-qa packaging/actions-runner
@@ -27,7 +27,7 @@ FROM rust:1-bookworm AS xcrs
 ARG XCRS_REV=571acdba8702f8cb620de4a807326ae0e3e5dd24
 RUN cargo install --git https://github.com/smbcloudXYZ/smbcloud-cli --rev "${XCRS_REV}" xcrs --locked --root /out
 
-FROM ${BASE} AS actions-runner
+FROM ${BASE} AS base
 
 LABEL org.opencontainers.image.source=https://github.com/getsigit/sigit \
       org.opencontainers.image.description="Guest image for GitHub Actions jobs in a microVM"
@@ -86,7 +86,7 @@ RUN set -eu; \
 
 WORKDIR /workspace
 
-FROM actions-runner AS actions-runner-qa
+FROM base AS actions-runner-qa
 
 LABEL org.opencontainers.image.description="Guest image for GitHub Actions jobs in a microVM, with browsers"
 
@@ -113,3 +113,17 @@ RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium webki
 
 COPY --from=tauri-driver /out/bin/tauri-driver /usr/local/bin/tauri-driver
 COPY --from=xcrs /out/bin/xcrs /usr/local/bin/xcrs
+
+# Last, so a build without --target gives this one.
+FROM base AS actions-runner
+
+# What a Ruby or Rust service needs to build and test: PostgreSQL server binaries for a throwaway
+# cluster per job, libyaml headers for psych, and clang with libclang for bindgen. The package's
+# own cluster is dropped, since nothing here starts it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        postgresql libyaml-dev clang libclang-dev \
+    && pg_dropcluster 16 main \
+    && test -x /usr/lib/postgresql/16/bin/initdb \
+    && pkg-config --exists yaml-0.1 \
+    && rm -rf /var/lib/apt/lists/*
