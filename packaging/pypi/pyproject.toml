@@ -31,7 +31,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://sigit.si/code"
+Homepage = "https://sigitcode.com/"
 Documentation = "https://github.com/getsigit/sigit"
 Repository = "https://github.com/getsigit/sigit"
 Issues = "https://github.com/getsigit/sigit/issues"

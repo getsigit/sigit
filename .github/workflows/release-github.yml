@@ -293,7 +293,7 @@ jobs:
             printf 'Full changelog: https://github.com/%s/blob/%s/CHANGELOG.md\n' \
               "${GITHUB_REPOSITORY}" "${{ steps.tag.outputs.tag }}"
             printf '\n---\n\n'
-            printf 'About siGit Code: [sigit.si/code](https://sigit.si/code)\n'
+            printf 'About siGit Code: [sigitcode.com](https://sigitcode.com/)\n'
           } > release_notes.md
           cat release_notes.md
 
