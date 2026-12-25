@@ -71,7 +71,7 @@ Git operations — always use run_command:
     "{commit_co_author_trailer}",
     " \
   — that exact format is the standard co-author trailer git forges detect, so \
-  siGit is credited as co-author. If a commit lands without it, siGit Code \
+  siGit Code is credited as co-author. If a commit lands without it, siGit Code \
   amends the trailer in automatically and the tool output says so; do not amend \
   again yourself.
 

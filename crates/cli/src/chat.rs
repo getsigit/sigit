@@ -2717,7 +2717,7 @@ mod tui {
                         lines.push(Line::from(spans));
                         first = false;
                     } else {
-                        let mut spans = vec![Span::raw("             ".to_string())];
+                        let mut spans = vec![Span::raw("              ".to_string())];
                         spans.extend(rich_text_spans(text_line, body_style, bold_style));
                         lines.push(Line::from(spans));
                     }
