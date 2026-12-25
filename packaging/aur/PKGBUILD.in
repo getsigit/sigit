@@ -21,8 +21,8 @@ conflicts=('sigit')
 # should not rewrite a vendor binary it did not build.
 options=(!strip !debug)
 
-source_x86_64=("sigit-${pkgver}-x86_64::${url}/releases/download/v${pkgver}/sigit-linux-amd64")
-source_aarch64=("sigit-${pkgver}-aarch64::${url}/releases/download/v${pkgver}/sigit-linux-arm64")
+source_x86_64=("sigit-${pkgver}-x86_64::https://github.com/getsigit/sigit/releases/download/v${pkgver}/sigit-linux-amd64")
+source_aarch64=("sigit-${pkgver}-aarch64::https://github.com/getsigit/sigit/releases/download/v${pkgver}/sigit-linux-arm64")
 sha256sums_x86_64=('@SHA256_X86_64@')
 sha256sums_aarch64=('@SHA256_AARCH64@')
 
