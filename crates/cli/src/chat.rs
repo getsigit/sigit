@@ -2315,7 +2315,7 @@ mod tui {
     }
 
     fn render_title(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-        let model_label = format!(" siGit — {} ", app.current_model_name);
+        let model_label = format!(" siGit Code — {} ", app.current_model_name);
         let tool_label = if app.tool_calling {
             " [tools on] "
         } else {
@@ -2432,7 +2432,7 @@ mod tui {
     fn render_loading_title(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         const SPINNER: &[&str] = &["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
         let spin = SPINNER[(app.load_tick as usize / 3) % SPINNER.len()];
-        let label = format!(" siGit {} loading {}… ", spin, app.load_model_name);
+        let label = format!(" siGit Code {} loading {}… ", spin, app.load_model_name);
         let line = Line::from(Span::styled(
             label,
             Style::default()
@@ -2702,7 +2702,7 @@ mod tui {
                 }
 
                 let prefix = Span::styled(
-                    "siGit > ".to_string(),
+                    "siGit Code > ".to_string(),
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
@@ -2717,7 +2717,7 @@ mod tui {
                         lines.push(Line::from(spans));
                         first = false;
                     } else {
-                        let mut spans = vec![Span::raw("         ".to_string())];
+                        let mut spans = vec![Span::raw("             ".to_string())];
                         spans.extend(rich_text_spans(text_line, body_style, bold_style));
                         lines.push(Line::from(spans));
                     }

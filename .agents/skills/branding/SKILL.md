@@ -46,6 +46,15 @@ These names are case-sensitive.
 - **Protocol acronym:** `ACP`
 - **Long form when needed:** `Agent Client Protocol (ACP)`
 
+## The other siGit names
+
+- **siGit Si** is the Git forge at sigit.si. `sigit.si` is only the address.
+- **siGit CICD** is the modular CI/CD product. It works with any forge: write
+  **siGit Si CICD**, "siGit CICD on siGit Si" or "siGit CICD on GitHub".
+- **Sigit AI** is the umbrella over everything siGit, in that case only.
+- **siGit** alone names the products as a family or the account they share,
+  never one product.
+
 ## First rule
 
 When you mean the product, write **`siGit Code`** exactly like that.
