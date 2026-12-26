@@ -1,4 +1,4 @@
-name: Release Actions runner image
+name: Release siGit CICD runner image
 
 # Builds the guest images for GitHub Actions jobs that run in a microVM:
 # ghcr.io/getsigit/sigit-cicd-runner and ghcr.io/getsigit/sigit-cicd-runner-qa. Only
