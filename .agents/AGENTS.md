@@ -579,7 +579,9 @@ getsigit/sigit has write access.
 `release-actions-runner-image` builds `ghcr.io/getsigit/actions-runner` and
 `ghcr.io/getsigit/actions-runner-qa` from `packaging/actions-runner/Dockerfile`, the guest images
 for GitHub Actions jobs that run in a microVM. A push to `development` that touches that directory
-publishes both as `:latest` and `:<sha>`; a pull request builds them without pushing. It is not
+publishes both as `:latest`, `:<sha>` and `:<version>`, then commits their software lists to the
+`actions-runner-software` branch and tags that commit `actions-runner-<version>`; a pull request
+builds them without pushing. `software-report.sh` generates the lists. It is not
 part of the release fan-out, because the images hold no `sigit`. They hold no secrets either. Each
 package needs the same one-time setup: public, with write access for getsigit/sigit.
 

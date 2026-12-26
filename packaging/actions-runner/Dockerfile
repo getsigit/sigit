@@ -12,6 +12,9 @@
 #   docker build --target actions-runner    -t actions-runner    packaging/actions-runner
 #   docker build --target actions-runner-qa -t actions-runner-qa packaging/actions-runner
 #
+# Both targets record their software with software-report.sh. The release workflow passes
+# IMAGE_VERSION and SOURCE_SHA; without them the image calls itself `dev`.
+#
 # The image has to boot systemd: the microVM's init and its guest agent are units. See README.md
 # for turning the image into a root filesystem.
 
@@ -42,6 +45,10 @@ ARG NODE_SHA256=bdebee276e58d0ef5448f3d5ac12c67daa963dd5e0a9bb621a53d1cefbc852fd
 ARG PNPM_VERSION=10.34.9
 
 ENV DEBIAN_FRONTEND=noninteractive
+
+# What the base image already had, so the software list can name only what is installed here.
+RUN mkdir -p /usr/local/share/actions-runner \
+    && apt-mark showmanual | sort > /usr/local/share/actions-runner/base-packages.txt
 
 # Init, the packages the guest agent and the host tooling need (python3, git, CA certificates,
 # zlib), and the usual build tools.
@@ -114,6 +121,15 @@ RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium webki
 
 COPY --from=tauri-driver /out/bin/tauri-driver /usr/local/bin/tauri-driver
 COPY --from=xcrs /out/bin/xcrs /usr/local/bin/xcrs
+# cargo's install records, for their versions in the software list.
+COPY --from=tauri-driver /out/.crates.toml /usr/local/share/actions-runner/tauri-driver.crates.toml
+COPY --from=xcrs /out/.crates.toml /usr/local/share/actions-runner/xcrs.crates.toml
+
+# The arguments come this late so a new version rebuilds only these layers.
+ARG IMAGE_VERSION=dev
+ARG SOURCE_SHA=
+COPY software-report.sh /usr/local/share/actions-runner/software-report.sh
+RUN bash /usr/local/share/actions-runner/software-report.sh actions-runner-qa
 
 # Last, so a build without --target gives this one.
 FROM base AS actions-runner
@@ -136,6 +152,11 @@ RUN apt-get update \
 RUN groupadd --gid 1001 runner \
     && useradd --uid 1001 --gid runner --create-home --shell /bin/bash runner \
     && chown -R runner:runner /opt/actions-runner /workspace
+
+ARG IMAGE_VERSION=dev
+ARG SOURCE_SHA=
+COPY software-report.sh /usr/local/share/actions-runner/software-report.sh
+RUN bash /usr/local/share/actions-runner/software-report.sh actions-runner
 
 USER runner
 
