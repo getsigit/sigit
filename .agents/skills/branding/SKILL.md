@@ -184,6 +184,13 @@ That includes:
 
 Do not "smooth out" a brand name. Do not re-case package names to make a sentence look nicer. Rewrite around them.
 
+## Visual identity
+
+siGit Code, siGit Code Cloud and siGit Code Review share one mark (the wolf and
+crescent) and one palette: orange `#FE6D36`, ink `#15171A`, cream `#F4F1EC`.
+Green `#235843` is Onde Inference's, not ours. The mark, the colour rules and
+the files are in `docs/brand/sigit-code/` in `getsigit/sigit-app`.
+
 ## Quick checklist
 
 Before you finish any doc or release-note edit, check these:
