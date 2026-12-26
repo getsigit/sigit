@@ -30,7 +30,7 @@ In Xcode, open **Settings > Intelligence > Agents**, add a custom agent, and set
 In Xcode the `--acp` mode also loads the selected on-device model on the first
 prompt, so you do not need to send `/load` from the Xcode chat.
 
-To let siGit use Xcode's build, test, and project tools, enable **Allow external
+To let siGit Code use Xcode's build, test, and project tools, enable **Allow external
 agents to use Xcode tools** in Xcode's Intelligence settings, keep the project
 open, and add this to `~/.config/sigit/mcp.toml`:
 
@@ -51,7 +51,7 @@ Install from the [Visual Studio Code Marketplace](https://marketplace.visualstud
 {
   "sigit.agents": {
     "sigit": {
-      "name": "siGit (on-device)",
+      "name": "siGit Code (on-device)",
       "command": "sigit",
       "args": ["--acp"],
       "env": {}
@@ -106,7 +106,7 @@ Android Developers Blog post
 
 siGit Code is in the agent registry, which you find under **Settings > Tools > AI > Agents**
 (**Android Studio > Settings** on macOS). Install **siGit Code** there and sign in. The registry
-entry launches siGit through `npx`. We tested siGit Code in Android Studio this way. The
+entry launches siGit Code through `npx`. We tested siGit Code in Android Studio this way. The
 `~/.jetbrains/acp.json` file from the JetBrains section is not part of this setup.
 
 ## Other editors

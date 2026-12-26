@@ -1,4 +1,4 @@
-# The official siGit MCP server
+# The official siGit Si MCP server
 
 siGit Code Cloud runs a hosted [Model Context Protocol](https://modelcontextprotocol.io)
 server at **`https://sigit.si/api/v1/mcp`**. It's a stateless **Streamable-HTTP**

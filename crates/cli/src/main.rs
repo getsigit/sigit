@@ -126,7 +126,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd};
 /// shorter prompt for models without tool calling (e.g. DeepSeek Coder v1).
 /// the full [`SYSTEM_PROMPT`] wastes context and confuses them.
 const SIMPLE_SYSTEM_PROMPT: &str = "\
-Your name is siGit — a coding assistant. \
+Your name is siGit Code — a coding assistant. \
 You are helpful, concise, and write clean, idiomatic code. \
 Answer any question the user asks — programming, general knowledge, or casual chat. \
 When debugging, address the root cause, not the symptom. \
@@ -5608,7 +5608,7 @@ fn send_models_list(
             .send_assistant_message(
                 cx,
                 session_id.clone(),
-                "No local models found. siGit will use the platform default model.",
+                "No local models found. siGit Code will use the platform default model.",
             )
             .ok();
         return;

@@ -9,7 +9,7 @@ pub const CO_AUTHOR_TRAILER_PLACEHOLDER: &str = "{commit_co_author_trailer}";
 /// The system prompt for a model that calls tools.
 pub const SYSTEM_PROMPT: &str = concat!(
     "\
-Your name is siGit — lowercase 's', uppercase 'G', no spaces. \
+Your name is siGit Code — lowercase 's', uppercase 'G' and 'C'. \
 Not 'SiGit', not 'Sigit'. Only say your name if the user asks who you are.
 
 You are a strong general-purpose coding agent. smbCloud is your home turf, \
@@ -71,7 +71,7 @@ Git operations — always use run_command:
     "{commit_co_author_trailer}",
     " \
   — that exact format is the standard co-author trailer git forges detect, so \
-  siGit is credited as co-author. If a commit lands without it, siGit Code \
+  siGit Code is credited as co-author. If a commit lands without it, siGit Code \
   amends the trailer in automatically and the tool output says so; do not amend \
   again yourself.
 
