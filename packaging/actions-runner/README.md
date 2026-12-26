@@ -11,8 +11,10 @@ two targets.
   and pnpm to an exact version.
 - git, node, pnpm, jq, gh, python3 and a C toolchain.
 - In `actions-runner` only: PostgreSQL 16 server binaries, libyaml headers and clang, for jobs
-  that build and test Ruby or Rust services. No server runs; a job starts its own cluster.
-  PostgreSQL refuses to run as root, so a root job starts it as the `postgres` user.
+  that build and test Ruby or Rust services, and the libraries a Tauri app links. No server runs;
+  a job starts its own cluster.
+- `actions-runner` runs as `runner` (uid 1001), which has no `sudo`. A job cannot install system
+  packages, so add what it needs to the image.
 - systemd as init. The microVM boots it, and the guest agent that talks to the host is installed
   as a unit when the root filesystem is baked.
 

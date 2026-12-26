@@ -5,7 +5,8 @@
 #
 # Two targets share one base (runner, git, node, pnpm, jq, gh):
 #
-#   actions-runner     the base plus a PostgreSQL server, libyaml headers and clang
+#   actions-runner     the base plus PostgreSQL, libyaml, clang and the Tauri build libraries,
+#                      running as the unprivileged user `runner`
 #   actions-runner-qa  the base plus browsers, a virtual display, ffmpeg, tauri-driver and xcrs
 #
 #   docker build --target actions-runner    -t actions-runner    packaging/actions-runner
@@ -117,13 +118,30 @@ COPY --from=xcrs /out/bin/xcrs /usr/local/bin/xcrs
 # Last, so a build without --target gives this one.
 FROM base AS actions-runner
 
-# What a Ruby or Rust service needs to build and test: PostgreSQL server binaries for a throwaway
-# cluster per job, libyaml headers for psych, and clang with libclang for bindgen. The package's
-# own cluster is dropped, since nothing here starts it.
+# What service and desktop jobs need: PostgreSQL server binaries for a throwaway cluster per job,
+# libyaml headers for psych, clang with libclang for bindgen, and the libraries a Tauri app links.
+# They are baked in because the job cannot install them. The package's own PostgreSQL cluster is
+# dropped, since nothing here starts it.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         postgresql libyaml-dev clang libclang-dev \
+        libwebkit2gtk-4.1-dev librsvg2-dev patchelf \
     && pg_dropcluster 16 main \
     && test -x /usr/lib/postgresql/16/bin/initdb \
-    && pkg-config --exists yaml-0.1 \
+    && pkg-config --exists yaml-0.1 webkit2gtk-4.1 \
     && rm -rf /var/lib/apt/lists/*
+
+# This image runs as a container, where root in the job is root on the host, so jobs run as an
+# ordinary user with no sudo. The uid is the one that owns the files in the runner's tarball.
+RUN groupadd --gid 1001 runner \
+    && useradd --uid 1001 --gid runner --create-home --shell /bin/bash runner \
+    && chown -R runner:runner /opt/actions-runner /workspace
+
+USER runner
+
+# As the job's user: the runner starts and can write beside itself, and PostgreSQL can create a
+# cluster.
+RUN test -w /opt/actions-runner \
+    && /opt/actions-runner/bin/Runner.Listener --version \
+    && /usr/lib/postgresql/16/bin/initdb -D /tmp/pg-check >/dev/null \
+    && rm -rf /tmp/pg-check
