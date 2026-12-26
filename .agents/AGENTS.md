@@ -576,11 +576,11 @@ request touching the image builds it without pushing. One-time setup on the pack
 public (the Fireactions hosts pull it without credentials), and under "Manage Actions access"
 getsigit/sigit has write access.
 
-`release-actions-runner-image` builds `ghcr.io/getsigit/actions-runner` and
-`ghcr.io/getsigit/actions-runner-qa` from `packaging/actions-runner/Dockerfile`, the guest images
+`release-sigit-cicd-runner-image` builds `ghcr.io/getsigit/sigit-cicd-runner` and
+`ghcr.io/getsigit/sigit-cicd-runner-qa` from `packaging/sigit-cicd-runner/Dockerfile`, the guest images
 for GitHub Actions jobs that run in a microVM. A push to `development` that touches that directory
 publishes both as `:latest`, `:<sha>` and `:<version>`, then commits their software lists to the
-`actions-runner-software` branch and tags that commit `actions-runner-<version>`; a pull request
+`sigit-cicd-runner-software` branch and tags that commit `sigit-cicd-runner-<version>`; a pull request
 builds them without pushing. `software-report.sh` generates the lists. It is not
 part of the release fan-out, because the images hold no `sigit`. They hold no secrets either. Each
 package needs the same one-time setup: public, with write access for getsigit/sigit.

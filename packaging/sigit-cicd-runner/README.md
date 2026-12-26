@@ -1,4 +1,4 @@
-# actions-runner
+# sigit-cicd-runner
 
 Guest image for GitHub Actions jobs that run in a microVM. See the Dockerfile header for the
 two targets.
@@ -10,10 +10,10 @@ two targets.
   Node is pinned the same way (`NODE_VERSION` with `NODE_SHA256` from `SHASUMS256.txt`),
   and pnpm to an exact version.
 - git, node, pnpm, jq, gh, python3 and a C toolchain.
-- In `actions-runner` only: PostgreSQL 16 server binaries, libyaml headers and clang, for jobs
+- In `sigit-cicd-runner` only: PostgreSQL 16 server binaries, libyaml headers and clang, for jobs
   that build and test Ruby or Rust services, and the libraries a Tauri app links. No server runs;
   a job starts its own cluster.
-- `actions-runner` runs as `runner` (uid 1001), which has no `sudo`. A job cannot install system
+- `sigit-cicd-runner` runs as `runner` (uid 1001), which has no `sudo`. A job cannot install system
   packages, so add what it needs to the image.
 - systemd as init. The microVM boots it, and the guest agent that talks to the host is installed
   as a unit when the root filesystem is baked.
@@ -25,8 +25,8 @@ configuration that arrives with the job, takes that job and exits.
 
 The exact versions in the latest published images:
 
-- [actions-runner](https://github.com/getsigit/sigit/blob/actions-runner-software/actions-runner.md)
-- [actions-runner-qa](https://github.com/getsigit/sigit/blob/actions-runner-software/actions-runner-qa.md)
+- [sigit-cicd-runner](https://github.com/getsigit/sigit/blob/sigit-cicd-runner-software/sigit-cicd-runner.md)
+- [sigit-cicd-runner-qa](https://github.com/getsigit/sigit/blob/sigit-cicd-runner-software/sigit-cicd-runner-qa.md)
 
 `software-report.sh` writes each list from inside the image while it builds, because the apt
 packages are not pinned. It also writes `/opt/actions-runner/.setup_info`, which the Actions
@@ -37,15 +37,15 @@ anything installed another way do not.
 
 ## Published images
 
-`.github/workflows/release-actions-runner-image.yml` builds both targets for `linux/amd64` and
+`.github/workflows/release-sigit-cicd-runner-image.yml` builds both targets for `linux/amd64` and
 publishes them when a push to `development` changes this directory:
 
-- `ghcr.io/getsigit/actions-runner`
-- `ghcr.io/getsigit/actions-runner-qa`
+- `ghcr.io/getsigit/sigit-cicd-runner`
+- `ghcr.io/getsigit/sigit-cicd-runner-qa`
 
 Each is tagged `latest`, with the commit it was built from, and with its version
 (`YYYYMMDD.<run>.<attempt>`). After both are pushed, the workflow commits their software lists to
-the `actions-runner-software` branch and tags that commit `actions-runner-<version>`.
+the `sigit-cicd-runner-software` branch and tags that commit `sigit-cicd-runner-<version>`.
 
 ## Making a root filesystem
 
@@ -53,21 +53,21 @@ From a published image, on a host with `crane` and no container runtime:
 
 ```sh
 mkdir rootfs
-crane export --platform linux/amd64 ghcr.io/getsigit/actions-runner:latest - \
+crane export --platform linux/amd64 ghcr.io/getsigit/sigit-cicd-runner:latest - \
   | sudo tar -xpf - -C rootfs
-truncate -s 8G actions-runner.ext4
-sudo mkfs.ext4 -F -d rootfs actions-runner.ext4
+truncate -s 8G sigit-cicd-runner.ext4
+sudo mkfs.ext4 -F -d rootfs sigit-cicd-runner.ext4
 ```
 
 From a local build:
 
 ```sh
-docker build --target actions-runner -t actions-runner packaging/actions-runner
-cid=$(docker create actions-runner /bin/true)
+docker build --target sigit-cicd-runner -t sigit-cicd-runner packaging/sigit-cicd-runner
+cid=$(docker create sigit-cicd-runner /bin/true)
 docker export "$cid" | (mkdir rootfs && tar -x -C rootfs)
 docker rm "$cid"
-truncate -s 8G actions-runner.ext4
-mkfs.ext4 -F -d rootfs actions-runner.ext4
+truncate -s 8G sigit-cicd-runner.ext4
+mkfs.ext4 -F -d rootfs sigit-cicd-runner.ext4
 ```
 
 The host-side tooling then installs the guest agent into the image and snapshots it. That step
