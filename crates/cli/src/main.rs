@@ -42,6 +42,7 @@ mod inline_tool_calls;
 mod instructions;
 mod mcp;
 mod models;
+mod on_device;
 mod permissions;
 #[cfg(unix)]
 mod program_status;
@@ -76,8 +77,6 @@ use std::io::IsTerminal;
 use std::io::{BufWriter, Write};
 use std::sync::Arc;
 
-use onde::inference::SamplingConfig;
-
 // `ProtocolVersion` is a version-agnostic type at the schema root; the rest of the
 // schema types moved under `schema::v1` in agent-client-protocol 1.0.
 use agent_client_protocol::schema::ProtocolVersion;
@@ -107,14 +106,15 @@ use agent_client_protocol::schema::v1::{
     UnstructuredCommandInput, UsageUpdate, WaitForTerminalExitRequest, WriteTextFileRequest,
 };
 use agent_client_protocol::{Agent, ByteStreams, Client, ConnectionTo, Responder};
-use onde::inference::{ChatEngine, GgufModelConfig};
 
 use sigit_agent::prompt::{CO_AUTHOR_TRAILER_PLACEHOLDER, SYSTEM_PROMPT};
 
 use crate::backend::{
-    AudioInput, ImageInput, InferenceBackend, LocalBackend, OpenAiBackend, TokenChunk,
+    AudioInput, ImageInput, InferenceBackend, OpenAiBackend, TokenChunk,
     ToolResult as BackendToolResult, ToolSpec, TurnResult,
 };
+use crate::models::ModelConfig;
+use crate::on_device::{EngineStatus, LocalBackend, OnDeviceEngine};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -954,20 +954,20 @@ fn initialize_meta() -> Meta {
     let active_model_name = startup_selection
         .as_ref()
         .map(|selection| selection.display_name.clone())
-        .unwrap_or_else(|| GgufModelConfig::qwen25_3b().display_name);
+        .unwrap_or_else(|| on_device::default_model_config().display_name);
 
     let active_model_id = startup_selection
         .as_ref()
         .and_then(|selection| selection.selected_model.as_ref())
         .map(|selected| selected.model_id.clone())
-        .unwrap_or_else(|| GgufModelConfig::qwen25_3b().model_id);
+        .unwrap_or_else(|| on_device::default_model_config().model_id);
 
     let active_model_file = startup_selection
         .as_ref()
         .and_then(|selection| selection.selected_model.as_ref())
         .map(|selected| selected.gguf_file.clone())
         .unwrap_or_else(|| {
-            GgufModelConfig::qwen25_3b()
+            on_device::default_model_config()
                 .files
                 .first()
                 .cloned()
@@ -1222,7 +1222,7 @@ struct SessionState {
 #[derive(Clone)]
 struct RemoteBackend {
     backend: Arc<dyn InferenceBackend>,
-    model: GgufModelConfig,
+    model: ModelConfig,
 }
 
 impl std::fmt::Debug for RemoteBackend {
@@ -1297,7 +1297,7 @@ impl Drop for SessionGuard {
 }
 
 struct SiGitAgent {
-    engine: Arc<ChatEngine>,
+    engine: Arc<OnDeviceEngine>,
     /// The active inference backend. `LocalBackend` by default; swapped to an
     /// `OpenAiBackend` when the user selects a siGit Code Cloud tier in the panel.
     backend: tokio::sync::Mutex<Arc<dyn InferenceBackend>>,
@@ -1319,7 +1319,7 @@ struct SiGitAgent {
     /// The title last sent to the client for each session in a
     /// `session_info_update`, so an unchanged title is not sent again.
     announced_titles: std::sync::Mutex<std::collections::HashMap<String, String>>,
-    current_model: std::sync::Mutex<GgufModelConfig>,
+    current_model: std::sync::Mutex<ModelConfig>,
     /// flipped once the startup model finishes (success or failure)
     model_ready: Arc<AtomicBool>,
     /// guards the one-time lazy startup load for ACP mode
@@ -1353,8 +1353,8 @@ struct SiGitAgent {
 
 impl SiGitAgent {
     fn new(
-        engine: Arc<ChatEngine>,
-        initial_model: GgufModelConfig,
+        engine: Arc<OnDeviceEngine>,
+        initial_model: ModelConfig,
         model_ready: Arc<AtomicBool>,
         startup_model_load_started: Arc<AtomicBool>,
         model_load_error: Arc<std::sync::Mutex<Option<String>>>,
@@ -1416,11 +1416,6 @@ impl SiGitAgent {
             .map(|item| (item.max_tokens, item.tool_calling))
             .unwrap_or((4096, false));
 
-        let sampling = SamplingConfig {
-            max_tokens: Some(max_tokens),
-            ..SamplingConfig::default()
-        };
-
         let loader_engine = Arc::clone(&self.engine);
         let loader_system_prompt = system_prompt_for_model(tool_calling);
         let model_ready = Arc::clone(&self.model_ready);
@@ -1430,13 +1425,11 @@ impl SiGitAgent {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
                 .and_then(|rt| {
-                    rt.block_on(loader_engine.load_gguf_model(
+                    rt.block_on(loader_engine.load(
                         startup_config,
-                        Some(loader_system_prompt),
-                        Some(sampling),
+                        loader_system_prompt,
+                        max_tokens,
                     ))
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
                 });
 
             if let Ok(mut guard) = model_load_error.lock() {
@@ -1485,11 +1478,7 @@ impl SiGitAgent {
         .ok();
 
         let expected_bytes = if self.startup_needs_download {
-            onde::inference::models::SUPPORTED_MODEL_INFO
-                .iter()
-                .find(|m| m.id == self.startup_model_id)
-                .map(|m| m.expected_size_bytes)
-                .unwrap_or(0)
+            on_device::expected_model_size(&self.startup_model_id)
         } else {
             0
         };
@@ -1517,7 +1506,7 @@ impl SiGitAgent {
 
             let (update_title, update_content) =
                 if self.startup_needs_download && expected_bytes > 0 {
-                    let cache_path = onde::hf_cache::model_cache_path(&self.startup_model_id);
+                    let cache_path = on_device::model_cache_path(&self.startup_model_id);
                     let downloaded = cache_path
                         .as_ref()
                         .filter(|p| p.exists())
@@ -1539,7 +1528,7 @@ impl SiGitAgent {
                         ),
                     )
                 } else if self.startup_needs_download {
-                    let cache_path = onde::hf_cache::model_cache_path(&self.startup_model_id);
+                    let cache_path = on_device::model_cache_path(&self.startup_model_id);
                     let downloaded = cache_path
                         .as_ref()
                         .filter(|p| p.exists())
@@ -1928,7 +1917,7 @@ impl SiGitAgent {
     async fn switch_model_by_id(
         &self,
         model_id: &str,
-    ) -> agent_client_protocol::Result<GgufModelConfig> {
+    ) -> agent_client_protocol::Result<ModelConfig> {
         let (new_config, max_tokens, new_tool_calling) = resolve_model_config(model_id)
             .ok_or_else(|| {
                 agent_client_protocol::Error::new(
@@ -1945,18 +1934,7 @@ impl SiGitAgent {
         // Loading weights resets the engine's history, which would restart the
         // conversation under the new model. Keep the turns so far and replay
         // them below, once the new prompt and session context are seeded.
-        let carried = self
-            .engine
-            .history()
-            .await
-            .into_iter()
-            .filter(|message| message.role != onde::inference::ChatRole::System)
-            .collect::<Vec<_>>();
-
-        let sampling = SamplingConfig {
-            max_tokens: Some(max_tokens),
-            ..SamplingConfig::default()
-        };
+        let carried = self.engine.conversation().await;
 
         // block_in_place inside spawn_local panics, so run the load on a
         // dedicated thread with its own runtime (same trick as startup)
@@ -1964,7 +1942,6 @@ impl SiGitAgent {
         let loader_engine = Arc::clone(&self.engine);
         let loader_config = new_config.clone();
         let loader_system_prompt = system_prompt_for_model(new_tool_calling);
-        let loader_sampling = sampling;
 
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().expect("failed to create loader runtime");
@@ -1972,14 +1949,10 @@ impl SiGitAgent {
                 // load_gguf_model already unloads the old model internally;
                 // calling unload first would leave a gap where prompts fail
                 loader_engine
-                    .load_gguf_model(
-                        loader_config,
-                        Some(loader_system_prompt),
-                        Some(loader_sampling),
-                    )
+                    .load(loader_config, loader_system_prompt, max_tokens)
                     .await
             });
-            let _ = result_tx.send(result.map(|_| ()).map_err(|e| e.to_string()));
+            let _ = result_tx.send(result);
         });
 
         result_rx
@@ -2024,14 +1997,15 @@ impl SiGitAgent {
 
         if let Some(cwd) = self.session_cwd.lock().ok().and_then(|g| g.clone()) {
             self.engine
-                .push_history(onde::inference::ChatMessage::system(
-                    session_context_message(&cwd, &workspace::additional_roots()),
+                .push_system(session_context_message(
+                    &cwd,
+                    &workspace::additional_roots(),
                 ))
                 .await;
         }
 
-        for message in carried {
-            self.engine.push_history(message).await;
+        for turn in carried {
+            self.engine.push_turn(turn).await;
         }
 
         Ok(new_config)
@@ -2509,7 +2483,7 @@ impl SiGitAgent {
     /// Parked sessions are moved along with the live one. Left on a tier, a
     /// parked thread would fail to restore it on its next prompt and run on
     /// whatever model the previous thread left live.
-    async fn leave_cloud(&self, local: &GgufModelConfig) -> Vec<String> {
+    async fn leave_cloud(&self, local: &ModelConfig) -> Vec<String> {
         let on_cloud = |model_id: &str| model_id.starts_with("sigit-cloud:");
 
         // Collected before the live backend moves: `reset_to_local_backend`
@@ -2779,9 +2753,7 @@ impl SiGitAgent {
     /// Reset the on-device engine's conversation to just `context`.
     async fn seed_engine_context(&self, context: &str) {
         self.engine.clear_history().await;
-        self.engine
-            .push_history(onde::inference::ChatMessage::system(context.to_string()))
-            .await;
+        self.engine.push_system(context.to_string()).await;
     }
 
     /// Restore the active session's model/backend after its conversation has
@@ -3610,9 +3582,7 @@ impl SiGitAgent {
         // over the network, so they never need a local model. Xcode's explicit
         // `--acp` mode loads lazily on the first prompt because its custom-agent
         // UI has no reliable equivalent of siGit's `/load` command.
-        if !backend.is_remote()
-            && self.engine.info().await.status == onde::inference::EngineStatus::Unloaded
-        {
+        if !backend.is_remote() && self.engine.status().await == EngineStatus::Unloaded {
             if self.auto_load_local_model {
                 self.start_startup_model_load_if_needed();
                 tokio::select! {
@@ -4500,7 +4470,7 @@ impl SiGitAgent {
         backend::adopt_carryover(cloud_backend.as_ref(), carried).await;
         *self.backend.lock().await = cloud_backend;
 
-        let remote_config = GgufModelConfig {
+        let remote_config = ModelConfig {
             model_id: selection_id,
             files: Vec::new(),
             tok_model_id: None,
@@ -4882,11 +4852,7 @@ impl SiGitAgent {
 
         if needs_download {
             let model_id_owned = model_id.to_string();
-            let expected_bytes = onde::inference::models::SUPPORTED_MODEL_INFO
-                .iter()
-                .find(|m| m.id == model_id_owned)
-                .map(|m| m.expected_size_bytes)
-                .unwrap_or(0);
+            let expected_bytes = on_device::expected_model_size(&model_id_owned);
 
             let display_name = models::local_picker_items()
                 .into_iter()
@@ -4929,7 +4895,7 @@ impl SiGitAgent {
 
             cx.spawn(async move {
                 const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-                let cache_path = onde::hf_cache::model_cache_path(&poller_model_id);
+                let cache_path = on_device::model_cache_path(&poller_model_id);
                 let mut tick: usize = 0;
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
                 interval.tick().await; // consume the immediate first tick
@@ -5245,7 +5211,7 @@ fn ascii_safe(s: &str) -> String {
 }
 
 fn build_config_options(
-    current_model: &GgufModelConfig,
+    current_model: &ModelConfig,
     session_key: &str,
 ) -> Vec<SessionConfigOption> {
     build_config_options_for(&current_model.model_id, session_key)
@@ -5450,7 +5416,7 @@ fn model_kind_of(model_id: &str) -> models::InferenceKind {
 }
 
 /// returns `(config, max_tokens, tool_calling)` for a picker model_id, or None
-fn resolve_model_config(model_id: &str) -> Option<(GgufModelConfig, u64, bool)> {
+fn resolve_model_config(model_id: &str) -> Option<(ModelConfig, u64, bool)> {
     let items = models::local_picker_items();
     items
         .into_iter()
@@ -5600,7 +5566,7 @@ fn send_models_list(
     agent: &SiGitAgent,
     cx: &ConnectionTo<Client>,
     session_id: &SessionId,
-    current_model: &GgufModelConfig,
+    current_model: &ModelConfig,
 ) {
     let items = models::build_model_picker_items();
     if items.is_empty() {
@@ -6226,13 +6192,13 @@ async fn run_interactive(tty: std::fs::File, mut cleanup_tty: std::fs::File) -> 
     // `""` key, which no teardown path can name.
     tools::set_active_session(Some(permissions::TUI_SESSION));
 
-    let engine = Arc::new(ChatEngine::new());
+    let engine = Arc::new(OnDeviceEngine::new());
 
     let startup_selection = setup::startup_model_selection();
     let startup_model_name = startup_selection
         .as_ref()
         .map(|selection| selection.display_name.clone())
-        .unwrap_or_else(|| GgufModelConfig::qwen25_3b().display_name);
+        .unwrap_or_else(|| on_device::default_model_config().display_name);
 
     // Signals the loading phase to finish. On-device models are no longer loaded
     // at startup, so this resolves immediately for both backends; it stays a
@@ -6379,7 +6345,7 @@ async fn run_interactive(tty: std::fs::File, mut cleanup_tty: std::fs::File) -> 
 /// The on-device model `/load` should bring up by default: the persisted
 /// selection if it still resolves to a known local model, otherwise the built-in
 /// default (`qwen25_3b`).
-fn default_local_model_config() -> GgufModelConfig {
+fn default_local_model_config() -> ModelConfig {
     setup::startup_model_selection()
         .as_ref()
         .and_then(|selection| {
@@ -6397,7 +6363,7 @@ fn default_local_model_config() -> GgufModelConfig {
                     .map(|item| item.config)
             })
         })
-        .unwrap_or_else(GgufModelConfig::qwen25_3b)
+        .unwrap_or_else(on_device::default_model_config)
 }
 
 fn parse_explicit_acp(args: &[String]) -> Result<bool, String> {
@@ -6431,7 +6397,7 @@ async fn run_acp_server(auto_load_local_model: bool) -> anyhow::Result<()> {
         }
     );
 
-    let engine = Arc::new(ChatEngine::new());
+    let engine = Arc::new(OnDeviceEngine::new());
 
     // The on-device model is never loaded implicitly; the user loads it with
     // `/load` (or by picking one in `/models`). So initialize/session/new stay
@@ -7136,8 +7102,12 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    fn catalogue_config(model_id: &str) -> ModelConfig {
+        on_device::model_config(model_id).expect("supported model")
+    }
+
     fn picker_item(
-        config: GgufModelConfig,
+        config: ModelConfig,
         source: models::ModelSource,
         cloud_tier: Option<&str>,
     ) -> models::ModelPickerItem {
@@ -7167,20 +7137,24 @@ mod tests {
     fn sample_picker(active_first: models::InferenceKind) -> Vec<models::ModelPickerItem> {
         let cloud = [
             picker_item(
-                GgufModelConfig::qwen3_14b(),
+                catalogue_config("bartowski/Qwen_Qwen3-14B-GGUF"),
                 models::ModelSource::Cloud,
                 Some("air"),
             ),
             picker_item(
-                GgufModelConfig::qwen3_8b(),
+                catalogue_config("bartowski/Qwen_Qwen3-8B-GGUF"),
                 models::ModelSource::Cloud,
                 Some("prism"),
             ),
         ];
         let local = [
-            picker_item(GgufModelConfig::qwen3_4b(), models::ModelSource::Onde, None),
             picker_item(
-                GgufModelConfig::qwen25_3b(),
+                catalogue_config("bartowski/Qwen_Qwen3-4B-GGUF"),
+                models::ModelSource::Onde,
+                None,
+            ),
+            picker_item(
+                on_device::default_model_config(),
                 models::ModelSource::Available,
                 None,
             ),
@@ -7197,7 +7171,7 @@ mod tests {
         let groups = render_models_list(
             &items,
             models::InferenceKind::Cloud,
-            &GgufModelConfig::qwen3_8b().model_id,
+            &catalogue_config("bartowski/Qwen_Qwen3-8B-GGUF").model_id,
         );
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].title, "siGit Code Cloud (active) · Prism");
@@ -7218,7 +7192,7 @@ mod tests {
         let groups = render_models_list(
             &items,
             models::InferenceKind::Local,
-            &GgufModelConfig::qwen3_4b().model_id,
+            &catalogue_config("bartowski/Qwen_Qwen3-4B-GGUF").model_id,
         );
         assert_eq!(groups.len(), 2);
         assert!(
@@ -7403,8 +7377,8 @@ mod tests {
     #[tokio::test]
     async fn unknown_session_is_rejected_instead_of_borrowing_live_cwd() {
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -7424,8 +7398,8 @@ mod tests {
     #[tokio::test]
     async fn a_turn_leaves_no_cancellation_behind_however_it_returns() {
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -7463,8 +7437,8 @@ mod tests {
     #[tokio::test]
     async fn a_finished_turn_does_not_remove_its_successors_cancellation() {
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -7489,8 +7463,8 @@ mod tests {
     #[tokio::test]
     async fn cancel_signals_only_the_matching_active_prompt() {
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -7542,9 +7516,9 @@ mod tests {
             std::env::set_var("SIGIT_LOCAL_INFERENCE", "on");
         }
 
-        let local = GgufModelConfig::qwen25_3b();
+        let local = on_device::default_model_config();
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
+            Arc::new(OnDeviceEngine::new()),
             local.clone(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
@@ -7639,8 +7613,8 @@ mod tests {
         }
 
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -7797,8 +7771,8 @@ mod tests {
         }
 
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -7888,8 +7862,8 @@ mod tests {
         }
 
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -7987,8 +7961,8 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let agent = Arc::new(SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -8035,8 +8009,8 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -8070,8 +8044,8 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let agent = SiGitAgent::new(
-            Arc::new(ChatEngine::new()),
-            GgufModelConfig::qwen25_3b(),
+            Arc::new(OnDeviceEngine::new()),
+            on_device::default_model_config(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(None)),
@@ -8807,7 +8781,7 @@ mod tests {
     }
 
     fn acp_config_option_labels_once() {
-        let current = GgufModelConfig {
+        let current = ModelConfig {
             model_id: "sigit-cloud:oke".to_string(),
             files: Vec::new(),
             tok_model_id: None,

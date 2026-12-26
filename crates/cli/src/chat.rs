@@ -514,16 +514,14 @@ mod tui {
     use std::sync::Arc;
     use std::sync::mpsc as std_mpsc;
 
+    use crate::on_device::{self, EngineStatus, LocalBackend, OnDeviceEngine};
     use anyhow::Result;
     use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use futures::StreamExt;
-    use onde::inference::{ChatEngine, SamplingConfig};
 
     use super::{RepoItem, Tab};
     use crate::account::SessionState;
-    use crate::backend::{
-        InferenceBackend, LocalBackend, OpenAiBackend, TokenChunk, ToolResult, ToolSpec,
-    };
+    use crate::backend::{InferenceBackend, OpenAiBackend, TokenChunk, ToolResult, ToolSpec};
     use crate::models::{
         InferenceKind, ModelCacheHealth, ModelPickerItem, ModelSource, build_model_picker_items,
     };
@@ -1139,17 +1137,13 @@ mod tui {
             let Some(ref model_id) = self.switching_model_id else {
                 return;
             };
-            let cache_path = onde::hf_cache::model_cache_path(model_id);
+            let cache_path = on_device::model_cache_path(model_id);
             let downloaded = cache_path
                 .as_ref()
                 .filter(|p| p.exists())
                 .map(|p| dir_size_recursive(p))
                 .unwrap_or(0);
-            let expected = onde::inference::models::SUPPORTED_MODEL_INFO
-                .iter()
-                .find(|m| m.id == model_id.as_str())
-                .map(|m| m.expected_size_bytes)
-                .unwrap_or(0);
+            let expected = on_device::expected_model_size(model_id);
             self.download_progress = Some((downloaded, expected));
         }
 
@@ -1229,7 +1223,7 @@ mod tui {
             // is_loading stays true so render_loading() keeps rendering.
         }
 
-        fn open_model_picker(&mut self, engine: &ChatEngine) {
+        fn open_model_picker(&mut self, engine: &OnDeviceEngine) {
             let current = crate::setup::load_selected_model();
             let current_name = crate::setup::load_selected_model_name().unwrap_or_else(|| {
                 futures::executor::block_on(engine.info())
@@ -1565,7 +1559,7 @@ mod tui {
     /// Switch to `tab`, refreshing the data it shows. Entering History rescans
     /// the sessions dir; entering Cloud kicks off the async status fetch;
     /// entering Repo fetches the issue/PR lists on first visit.
-    fn switch_tab(app: &mut App, tab: Tab, engine: &Arc<ChatEngine>) {
+    fn switch_tab(app: &mut App, tab: Tab, engine: &Arc<OnDeviceEngine>) {
         app.active_tab = tab;
         match tab {
             Tab::Session => {}
@@ -1587,7 +1581,7 @@ mod tui {
     /// Account status and engine info are async (the account check may hit the
     /// network), so the tab shows "fetching…" until the oneshot resolves in
     /// the event loop.
-    fn refresh_cloud(app: &mut App, engine: &Arc<ChatEngine>) {
+    fn refresh_cloud(app: &mut App, engine: &Arc<OnDeviceEngine>) {
         let (tx, rx) = oneshot::channel();
         app.cloud_rx = Some(rx);
         app.cloud_lines = None;
@@ -1723,7 +1717,7 @@ mod tui {
     /// Keys on the History and Cloud tabs (the Session tab keeps `handle_key`).
     /// Tab/Esc navigation is handled earlier in the event loop; this gets the
     /// rest.
-    async fn handle_tab_key(app: &mut App, key: KeyEvent, engine: &Arc<ChatEngine>) {
+    async fn handle_tab_key(app: &mut App, key: KeyEvent, engine: &Arc<OnDeviceEngine>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('d')) {
             app.quit = true;
@@ -3048,7 +3042,7 @@ mod tui {
     fn start_local_model_load<B: ratatui::backend::Backend>(
         app: &mut App,
         model: ModelPickerItem,
-        engine: Arc<ChatEngine>,
+        engine: Arc<OnDeviceEngine>,
         terminal: &mut ratatui::Terminal<B>,
     ) {
         if model.cache_health == ModelCacheHealth::Incomplete {
@@ -3089,11 +3083,6 @@ mod tui {
             None
         };
 
-        let sampling = SamplingConfig {
-            max_tokens: Some(model.max_tokens),
-            ..SamplingConfig::default()
-        };
-
         // own thread + runtime so block_in_place doesn't starve the TUI loop.
         // Fold in the launch directory and its project instruction files
         // (AGENTS.md / CLAUDE.md) so the on-device model gets the same always-on
@@ -3106,15 +3095,15 @@ mod tui {
             let rt = tokio::runtime::Runtime::new().expect("failed to create model-loader runtime");
             let update = rt.block_on(async move {
                 match engine_handle
-                    .load_gguf_model(
+                    .load(
                         model.config.clone(),
-                        Some(system_prompt.to_string()),
-                        Some(sampling),
+                        system_prompt.to_string(),
+                        model.max_tokens,
                     )
                     .await
                 {
                     Ok(_) => ModelLoadUpdate::Loaded(model.display_name.clone()),
-                    Err(err) => ModelLoadUpdate::Error(err.to_string()),
+                    Err(err) => ModelLoadUpdate::Error(err),
                 }
             });
             // capacity-1 channel, receiver alive while switching
@@ -3129,7 +3118,7 @@ mod tui {
     async fn exec_slash<B: ratatui::backend::Backend>(
         app: &mut App,
         cmd: SlashCommand,
-        engine: Arc<ChatEngine>,
+        engine: Arc<OnDeviceEngine>,
         terminal: &mut ratatui::Terminal<B>,
     ) {
         match cmd {
@@ -3773,7 +3762,7 @@ mod tui {
     /// from a dedicated OS thread; we poll it non-blocking each tick.
     pub async fn run_with<B: ratatui::backend::Backend>(
         terminal: &mut ratatui::Terminal<B>,
-        engine: Arc<ChatEngine>,
+        engine: Arc<OnDeviceEngine>,
         backend: Arc<dyn InferenceBackend>,
         load_rx: std_mpsc::Receiver<Result<(), String>>,
         load_model_name: String,
@@ -3797,7 +3786,7 @@ mod tui {
 
     async fn event_loop<B: ratatui::backend::Backend>(
         terminal: &mut ratatui::Terminal<B>,
-        engine: Arc<ChatEngine>,
+        engine: Arc<OnDeviceEngine>,
         backend: Arc<dyn InferenceBackend>,
         load_rx: std_mpsc::Receiver<Result<(), String>>,
         load_model_name: String,
@@ -4283,7 +4272,7 @@ mod tui {
                             // /load (or /models). Refuse rather than erroring out
                             // deep in the backend.
                             if !app.backend.is_remote()
-                                && engine.info().await.status == onde::inference::EngineStatus::Unloaded
+                                && engine.status().await == EngineStatus::Unloaded
                             {
                                 app.messages.push(ChatMessage::user(&text));
                                 app.messages.push(ChatMessage::system(

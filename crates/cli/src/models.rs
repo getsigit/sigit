@@ -1,13 +1,29 @@
 //! Model picker types and item construction, shared across platforms.
 //! The unix-only TUI in `chat.rs` pulls from here.
 
-use onde::inference::GgufModelConfig;
-
+use crate::on_device;
 use crate::setup::DiscoveredModel;
 
 pub(crate) use crate::setup::ModelCacheHealth;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
+
+/// A selectable model: an on-device GGUF model, or the placeholder that stands
+/// for a cloud tier or endpoint (no files).
+#[derive(Debug, Clone)]
+pub(crate) struct ModelConfig {
+    /// HuggingFace repository ID, or `sigit-cloud:<tier>`.
+    pub(crate) model_id: String,
+    /// GGUF filenames within the repository.
+    pub(crate) files: Vec<String>,
+    /// Tokenizer repository, where the GGUF's own cannot be used.
+    pub(crate) tok_model_id: Option<String>,
+    pub(crate) display_name: String,
+    /// e.g. `"~941 MB (GGUF Q4_K_M)"`.
+    pub(crate) approx_memory: String,
+    /// Jinja chat template that overrides the embedded one.
+    pub(crate) chat_template: Option<String>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ModelSource {
@@ -54,7 +70,7 @@ pub(crate) struct ModelPickerItem {
     pub(crate) tool_calling: bool,
     pub(crate) max_tokens: u64,
     pub(crate) context_window_tokens: u64,
-    pub(crate) config: GgufModelConfig,
+    pub(crate) config: ModelConfig,
     pub(crate) source_label: String,
 
     pub(crate) source: ModelSource,
@@ -64,23 +80,6 @@ pub(crate) struct ModelPickerItem {
 }
 
 // ── Model ID → GgufModelConfig mapping ────────────────────────────────────────
-
-/// map a HF model ID to its config constructor, or `None` if we don't support it.
-pub(crate) fn model_id_to_config(model_id: &str) -> Option<GgufModelConfig> {
-    Some(match model_id {
-        "bartowski/Qwen_Qwen3-4B-GGUF" => GgufModelConfig::qwen3_4b(),
-        "bartowski/Qwen_Qwen3-8B-GGUF" => GgufModelConfig::qwen3_8b(),
-        "bartowski/Qwen_Qwen3-14B-GGUF" => GgufModelConfig::qwen3_14b(),
-        "bartowski/Qwen_Qwen3-1.7B-GGUF" => GgufModelConfig::qwen3_1_7b(),
-        "bartowski/Qwen2.5-3B-Instruct-GGUF" => GgufModelConfig::qwen25_3b(),
-        "bartowski/Qwen2.5-1.5B-Instruct-GGUF" => GgufModelConfig::qwen25_1_5b(),
-        "bartowski/Qwen2.5-Coder-3B-Instruct-GGUF" => GgufModelConfig::qwen25_coder_3b(),
-        "bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF" => GgufModelConfig::qwen25_coder_1_5b(),
-        "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF" => GgufModelConfig::qwen25_coder_7b(),
-        "TheBloke/deepseek-coder-6.7B-instruct-GGUF" => GgufModelConfig::deepseek_coder_6_7b(),
-        _ => return None,
-    })
-}
 
 fn is_tool_calling(model_id: &str) -> bool {
     matches!(
@@ -155,20 +154,20 @@ pub(crate) fn build_model_picker_items() -> Vec<ModelPickerItem> {
     }
 
     // ── 2. Supported models not yet downloaded ───────────────────────────
-    for info in onde::inference::models::SUPPORTED_MODEL_INFO {
-        let already_present = items.iter().any(|item| item.config.model_id == info.id);
+    for model_id in on_device::supported_model_ids() {
+        let already_present = items.iter().any(|item| item.config.model_id == model_id);
         if already_present {
             continue;
         }
 
-        let config = match model_id_to_config(info.id) {
+        let config = match on_device::model_config(model_id) {
             Some(config) => config,
             None => continue,
         };
 
-        let tool_calling = is_tool_calling(info.id);
-        let max_tokens = max_tokens_for(info.id);
-        let context_window_tokens = context_window_tokens_for(info.id);
+        let tool_calling = is_tool_calling(model_id);
+        let max_tokens = max_tokens_for(model_id);
+        let context_window_tokens = context_window_tokens_for(model_id);
 
         items.push(ModelPickerItem {
             display_name: config.display_name.clone(),
@@ -187,7 +186,7 @@ pub(crate) fn build_model_picker_items() -> Vec<ModelPickerItem> {
 
     // ── 3. Fallback (on-device default when nothing else is present) ─────
     if items.is_empty() {
-        let config = GgufModelConfig::platform_default();
+        let config = on_device::platform_default_model_config();
         let tool_calling = is_tool_calling(&config.model_id);
         let max_tokens = max_tokens_for(&config.model_id);
         let context_window_tokens = context_window_tokens_for(&config.model_id);
@@ -212,7 +211,7 @@ pub(crate) fn build_model_picker_items() -> Vec<ModelPickerItem> {
         let label = crate::provider::cloud_tier_label(tier);
         // Synthetic config: a `sigit-cloud:<tier>` id never collides with a real
         // HuggingFace id (no `/`), so on-device matching code stays inert.
-        let config = GgufModelConfig {
+        let config = ModelConfig {
             model_id: format!("sigit-cloud:{tier}"),
             files: Vec::new(),
             tok_model_id: None,
@@ -268,7 +267,7 @@ fn discovered_model_to_picker_item(model: DiscoveredModel) -> Option<ModelPicker
         "HuggingFace".to_string()
     };
 
-    let config = model_id_to_config(&model.model_id)?;
+    let config = on_device::model_config(&model.model_id)?;
 
     let tool_calling = is_tool_calling(&model.model_id);
     let max_tokens = max_tokens_for(&model.model_id);

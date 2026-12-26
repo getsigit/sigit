@@ -173,7 +173,7 @@ feeds results back. Neither the loop nor ACP/TUI surfaces depend on a concrete b
   `SYSTEM_PROMPT` bakes in smbCloud-specific context the agent should use when the repo is clearly
   smbCloud, and stay general otherwise.
 - **`crates/cli/src/backend.rs`** — the `InferenceBackend` trait and neutral types (`ToolSpec`, `ToolCall`,
-  `ToolResult`, `TurnResult`). Two impls: `LocalBackend` (on-device via `onde::ChatEngine`) and
+  `ToolResult`, `TurnResult`). Two impls: `on_device::LocalBackend` (the model in this process) and
   `OpenAiBackend` (any OpenAI-compatible HTTP endpoint). A `BackendError` is user-facing: the
   ACP prompt handler passes it to the client verbatim and the editor puts it in an error banner,
   so `describe_api_error` unwraps the OpenAI `{"error":{"message":…}}` envelope and shows that
@@ -231,6 +231,10 @@ feeds results back. Neither the loop nor ACP/TUI surfaces depend on a concrete b
   takes audio, because onde-cloud drops `input_audio` parts when it parses a request, so
   `provider::model_accepts_audio` says no for every `onde-*` id and yes for a user's own
   endpoint. If onde-cloud ever routes audio, give it a tier table like `IMAGE_TIERS`.
+- **`crates/cli/src/on_device.rs`** — everything that runs inference in this process, and the only
+  module that names the `onde` crate: `OnDeviceEngine`, `LocalBackend` and the downloadable model
+  catalogue. The rest of the crate uses `models::ModelConfig` and these types, so don't `use onde`
+  anywhere else.
 - **`crates/cli/src/provider.rs`** — decides *which* backend serves inference. Resolution order, first match
   wins: (1) override via `OPENAI_BASE_URL`+`OPENAI_API_KEY` or active profile in
   `~/.config/sigit/providers.toml`; (2) siGit Code Cloud when logged in; (3) on-device.
