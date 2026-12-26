@@ -5,12 +5,12 @@
 #
 # Two targets share one base (runner, git, node, pnpm, jq, gh):
 #
-#   actions-runner     the base plus PostgreSQL, libyaml, clang and the Tauri build libraries,
+#   sigit-cicd-runner     the base plus PostgreSQL, libyaml, clang and the Tauri build libraries,
 #                      running as the unprivileged user `runner`
-#   actions-runner-qa  the base plus browsers, a virtual display, ffmpeg, tauri-driver and xcrs
+#   sigit-cicd-runner-qa  the base plus browsers, a virtual display, ffmpeg, tauri-driver and xcrs
 #
-#   docker build --target actions-runner    -t actions-runner    packaging/actions-runner
-#   docker build --target actions-runner-qa -t actions-runner-qa packaging/actions-runner
+#   docker build --target sigit-cicd-runner    -t sigit-cicd-runner    packaging/sigit-cicd-runner
+#   docker build --target sigit-cicd-runner-qa -t sigit-cicd-runner-qa packaging/sigit-cicd-runner
 #
 # Both targets record their software with software-report.sh. The release workflow passes
 # IMAGE_VERSION and SOURCE_SHA; without them the image calls itself `dev`.
@@ -47,8 +47,8 @@ ARG PNPM_VERSION=10.34.9
 ENV DEBIAN_FRONTEND=noninteractive
 
 # What the base image already had, so the software list can name only what is installed here.
-RUN mkdir -p /usr/local/share/actions-runner \
-    && apt-mark showmanual | sort > /usr/local/share/actions-runner/base-packages.txt
+RUN mkdir -p /usr/local/share/sigit-cicd-runner \
+    && apt-mark showmanual | sort > /usr/local/share/sigit-cicd-runner/base-packages.txt
 
 # Init, the packages the guest agent and the host tooling need (python3, git, CA certificates,
 # zlib), and the usual build tools.
@@ -94,7 +94,7 @@ RUN set -eu; \
 
 WORKDIR /workspace
 
-FROM base AS actions-runner-qa
+FROM base AS sigit-cicd-runner-qa
 
 LABEL org.opencontainers.image.description="Guest image for GitHub Actions jobs in a microVM, with browsers"
 
@@ -122,17 +122,17 @@ RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium webki
 COPY --from=tauri-driver /out/bin/tauri-driver /usr/local/bin/tauri-driver
 COPY --from=xcrs /out/bin/xcrs /usr/local/bin/xcrs
 # cargo's install records, for their versions in the software list.
-COPY --from=tauri-driver /out/.crates.toml /usr/local/share/actions-runner/tauri-driver.crates.toml
-COPY --from=xcrs /out/.crates.toml /usr/local/share/actions-runner/xcrs.crates.toml
+COPY --from=tauri-driver /out/.crates.toml /usr/local/share/sigit-cicd-runner/tauri-driver.crates.toml
+COPY --from=xcrs /out/.crates.toml /usr/local/share/sigit-cicd-runner/xcrs.crates.toml
 
 # The arguments come this late so a new version rebuilds only these layers.
 ARG IMAGE_VERSION=dev
 ARG SOURCE_SHA=
-COPY software-report.sh /usr/local/share/actions-runner/software-report.sh
-RUN bash /usr/local/share/actions-runner/software-report.sh actions-runner-qa
+COPY software-report.sh /usr/local/share/sigit-cicd-runner/software-report.sh
+RUN bash /usr/local/share/sigit-cicd-runner/software-report.sh sigit-cicd-runner-qa
 
 # Last, so a build without --target gives this one.
-FROM base AS actions-runner
+FROM base AS sigit-cicd-runner
 
 # What service and desktop jobs need: PostgreSQL server binaries for a throwaway cluster per job,
 # libyaml headers for psych, clang with libclang for bindgen, and the libraries a Tauri app links.
@@ -155,8 +155,8 @@ RUN groupadd --gid 1001 runner \
 
 ARG IMAGE_VERSION=dev
 ARG SOURCE_SHA=
-COPY software-report.sh /usr/local/share/actions-runner/software-report.sh
-RUN bash /usr/local/share/actions-runner/software-report.sh actions-runner
+COPY software-report.sh /usr/local/share/sigit-cicd-runner/software-report.sh
+RUN bash /usr/local/share/sigit-cicd-runner/software-report.sh sigit-cicd-runner
 
 USER runner
 

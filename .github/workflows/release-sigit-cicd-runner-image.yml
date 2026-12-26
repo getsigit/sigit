@@ -1,13 +1,13 @@
 name: Release Actions runner image
 
 # Builds the guest images for GitHub Actions jobs that run in a microVM:
-# ghcr.io/getsigit/actions-runner and ghcr.io/getsigit/actions-runner-qa. Only
+# ghcr.io/getsigit/sigit-cicd-runner and ghcr.io/getsigit/sigit-cicd-runner-qa. Only
 # development publishes: a push that touches the image, or a manual run on that
 # branch. A pull request or a manual run on another branch builds without
 # pushing, so a broken Dockerfile shows up before merge.
 #
 # Each image lists its own software. A publish puts both lists on the
-# actions-runner-software branch and tags that commit actions-runner-<version>,
+# sigit-cicd-runner-software branch and tags that commit sigit-cicd-runner-<version>,
 # which is what a job's "Set up job" step links to. They are not GitHub Releases:
 # installers download siGit Code from releases/latest.
 on:
@@ -16,12 +16,12 @@ on:
     branches:
       - development
     paths:
-      - packaging/actions-runner/**
-      - .github/workflows/release-actions-runner-image.yml
+      - packaging/sigit-cicd-runner/**
+      - .github/workflows/release-sigit-cicd-runner-image.yml
   pull_request:
     paths:
-      - packaging/actions-runner/**
-      - .github/workflows/release-actions-runner-image.yml
+      - packaging/sigit-cicd-runner/**
+      - .github/workflows/release-sigit-cicd-runner-image.yml
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -63,8 +63,8 @@ jobs:
       fail-fast: false
       matrix:
         target:
-          - actions-runner
-          - actions-runner-qa
+          - sigit-cicd-runner
+          - sigit-cicd-runner-qa
 
     env:
       IMAGE: ghcr.io/getsigit/${{ matrix.target }}
@@ -102,7 +102,7 @@ jobs:
 
       - uses: docker/build-push-action@v7
         with:
-          context: packaging/actions-runner
+          context: packaging/sigit-cicd-runner
           target: ${{ matrix.target }}
           platforms: linux/amd64
           push: ${{ env.PUBLISH == 'true' }}
@@ -154,10 +154,10 @@ jobs:
       - name: Commit and tag
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          BRANCH: actions-runner-software
+          BRANCH: sigit-cicd-runner-software
           LISTS: ${{ runner.temp }}/software
         run: |
-          tag="actions-runner-${VERSION}"
+          tag="sigit-cicd-runner-${VERSION}"
           if git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null; then
             echo "${tag} is already published"
             exit 0
@@ -169,10 +169,10 @@ jobs:
           else
             git switch --orphan "${BRANCH}"
           fi
-          cp "${LISTS}/actions-runner.md" "${LISTS}/actions-runner-qa.md" .
-          git add actions-runner.md actions-runner-qa.md
+          cp "${LISTS}/sigit-cicd-runner.md" "${LISTS}/sigit-cicd-runner-qa.md" .
+          git add sigit-cicd-runner.md sigit-cicd-runner-qa.md
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "Software in actions-runner images ${VERSION}" -m "Built from ${GITHUB_SHA}."
+            commit -m "Software in sigit-cicd-runner images ${VERSION}" -m "Built from ${GITHUB_SHA}."
           git tag "${tag}"
           git push --atomic origin "HEAD:refs/heads/${BRANCH}" "refs/tags/${tag}"

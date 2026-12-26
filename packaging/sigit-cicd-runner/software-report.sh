@@ -14,10 +14,10 @@ image="${1:?usage: software-report.sh <image name>}"
 version="${IMAGE_VERSION:-dev}"
 source_sha="${SOURCE_SHA:-}"
 repo=https://github.com/getsigit/sigit
-tag="actions-runner-${version}"
+tag="sigit-cicd-runner-${version}"
 runner_dir=/opt/actions-runner
 # Written by the Dockerfile before its first apt-get, and by the tauri-driver and xcrs stages.
-meta=/usr/local/share/actions-runner
+meta=/usr/local/share/sigit-cicd-runner
 
 fail() {
     echo "software-report: $*" >&2
@@ -67,7 +67,7 @@ report() {
     item Perl perl --version
     item GCC gcc -dumpfullversion
     item G++ g++ -dumpfullversion
-    if [[ $image == actions-runner ]]; then
+    if [[ $image == sigit-cicd-runner ]]; then
         item Clang clang --version
     fi
     echo
@@ -95,7 +95,7 @@ report() {
     item xz xz --version
     item zstd zstd --version
 
-    if [[ $image == actions-runner ]]; then
+    if [[ $image == sigit-cicd-runner ]]; then
         echo
         echo "### Databases"
         echo
@@ -111,7 +111,7 @@ report() {
         item patchelf patchelf --version
     fi
 
-    if [[ $image == actions-runner-qa ]]; then
+    if [[ $image == sigit-cicd-runner-qa ]]; then
         echo
         echo "### Browsers and desktop testing"
         echo
@@ -151,7 +151,7 @@ links=""
 if [[ $version != dev ]]; then
     [[ $source_sha =~ ^[0-9a-f]{40}$ ]] || fail "SOURCE_SHA must be a commit SHA, got '$source_sha'"
     links="Included Software: ${repo}/blob/${tag}/${image}.md
-Image Changes: ${repo}/commit/${tag}"
+Image Changes: ${repo}/commits/${tag}"
 fi
 
 # python3 writes the JSON, so nothing here has to be escaped by hand.
