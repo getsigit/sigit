@@ -78,8 +78,10 @@ report() {
     echo
     echo "### Tools"
     echo
-    # The listener refuses to start as root without this; asking its version is harmless.
+    # The listener refuses to start as root without this.
     item "Actions runner" env RUNNER_ALLOW_RUNASROOT=1 "$runner_dir/bin/Runner.Listener" --version
+    # Asking leaves a log behind, owned by root, where the job's user has to write.
+    rm -rf "$runner_dir/_diag"
     item Git git --version
     item "GitHub CLI" gh --version
     item curl curl --version
