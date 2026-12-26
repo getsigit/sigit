@@ -21,6 +21,20 @@ two targets.
 It holds no credentials. The runner starts with `run.sh --jitconfig`, using a one-job
 configuration that arrives with the job, takes that job and exits.
 
+## Included software
+
+The exact versions in the latest published images:
+
+- [actions-runner](https://github.com/getsigit/sigit/blob/actions-runner-software/actions-runner.md)
+- [actions-runner-qa](https://github.com/getsigit/sigit/blob/actions-runner-software/actions-runner-qa.md)
+
+`software-report.sh` writes each list from inside the image while it builds, because the apt
+packages are not pinned. It also writes `/opt/actions-runner/.setup_info`, which the Actions
+runner prints in a job's "Set up job" step, with links to the list for that image and to what
+changed since the one before. When you add a tool to the Dockerfile, add its line to the script:
+apt packages appear in the list's package table by themselves, but their headline entries and
+anything installed another way do not.
+
 ## Published images
 
 `.github/workflows/release-actions-runner-image.yml` builds both targets for `linux/amd64` and
@@ -29,7 +43,9 @@ publishes them when a push to `development` changes this directory:
 - `ghcr.io/getsigit/actions-runner`
 - `ghcr.io/getsigit/actions-runner-qa`
 
-Each is tagged `latest` and with the commit it was built from.
+Each is tagged `latest`, with the commit it was built from, and with its version
+(`YYYYMMDD.<run>.<attempt>`). After both are pushed, the workflow commits their software lists to
+the `actions-runner-software` branch and tags that commit `actions-runner-<version>`.
 
 ## Making a root filesystem
 

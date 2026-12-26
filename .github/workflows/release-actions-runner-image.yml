@@ -5,6 +5,11 @@ name: Release Actions runner image
 # development publishes: a push that touches the image, or a manual run on that
 # branch. A pull request or a manual run on another branch builds without
 # pushing, so a broken Dockerfile shows up before merge.
+#
+# Each image lists its own software. A publish puts both lists on the
+# actions-runner-software branch and tags that commit actions-runner-<version>,
+# which is what a job's "Set up job" step links to. They are not GitHub Releases:
+# installers download siGit Code from releases/latest.
 on:
   workflow_dispatch:
   push:
@@ -26,9 +31,31 @@ permissions:
   contents: read
   packages: write
 
+env:
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/development' }}
+
 jobs:
+  version:
+    name: Image version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # One version for both images. An unpublished build is `dev`, which links nowhere.
+      - id: version
+        env:
+          NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          if [[ "${PUBLISH}" == "true" ]]; then
+            echo "version=$(date -u +%Y%m%d).${NUMBER}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build ${{ matrix.target }}
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -41,7 +68,7 @@ jobs:
 
     env:
       IMAGE: ghcr.io/getsigit/${{ matrix.target }}
-      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/development' }}
+      VERSION: ${{ needs.version.outputs.version }}
 
     steps:
       - name: Checkout
@@ -51,16 +78,18 @@ jobs:
         id: meta
         shell: bash
         run: |
-          if [[ "${PUBLISH}" == "true" ]]; then
-            {
-              echo "tags<<EOF"
+          sha=$(git rev-parse HEAD)
+          {
+            echo "sha=${sha}"
+            echo "ref=${IMAGE}:${sha}"
+            echo "tags<<EOF"
+            echo "${IMAGE}:${sha}"
+            if [[ "${PUBLISH}" == "true" ]]; then
               echo "${IMAGE}:latest"
-              echo "${IMAGE}:$(git rev-parse HEAD)"
-              echo "EOF"
-            } >> "$GITHUB_OUTPUT"
-          else
-            echo "tags=${IMAGE}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          fi
+              echo "${IMAGE}:${VERSION}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -77,7 +106,73 @@ jobs:
           target: ${{ matrix.target }}
           platforms: linux/amd64
           push: ${{ env.PUBLISH == 'true' }}
+          load: ${{ env.PUBLISH != 'true' }}
+          build-args: |
+            IMAGE_VERSION=${{ env.VERSION }}
+            SOURCE_SHA=${{ steps.meta.outputs.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=${{ matrix.target }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+
+      # From the image itself. A publish pulls back what it just pushed.
+      - name: Read the software list
+        env:
+          REF: ${{ steps.meta.outputs.ref }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir software
+          docker run --rm "${REF}" cat /opt/actions-runner/software.md > "software/${TARGET}.md"
+          docker run --rm "${REF}" cat /opt/actions-runner/.setup_info | jq .
+          cat "software/${TARGET}.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: software-${{ matrix.target }}
+          path: software/${{ matrix.target }}.md
+          if-no-files-found: error
+
+  publish-software:
+    name: Publish the software lists
+    needs: [version, build]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/development'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: software-*
+          path: ${{ runner.temp }}/software
+          merge-multiple: true
+
+      - name: Commit and tag
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          BRANCH: actions-runner-software
+          LISTS: ${{ runner.temp }}/software
+        run: |
+          tag="actions-runner-${VERSION}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null; then
+            echo "${tag} is already published"
+            exit 0
+          fi
+          # The branch holds only the lists. The first publish creates it, empty of the source tree.
+          if git ls-remote --exit-code --heads origin "${BRANCH}" > /dev/null; then
+            git fetch --depth 1 origin "${BRANCH}"
+            git switch -c "${BRANCH}" FETCH_HEAD
+          else
+            git switch --orphan "${BRANCH}"
+          fi
+          cp "${LISTS}/actions-runner.md" "${LISTS}/actions-runner-qa.md" .
+          git add actions-runner.md actions-runner-qa.md
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Software in actions-runner images ${VERSION}" -m "Built from ${GITHUB_SHA}."
+          git tag "${tag}"
+          git push --atomic origin "HEAD:refs/heads/${BRANCH}" "refs/tags/${tag}"
