@@ -4,7 +4,7 @@
 //! tool results. This module defines that seam as the `InferenceBackend` trait
 //! plus a few neutral types, with two implementations:
 //!
-//! - `LocalBackend` runs on-device through the `onde` crate (`ChatEngine`).
+//! - `on_device::LocalBackend` runs the model in this process.
 //! - `OpenAiBackend` talks to any OpenAI-compatible HTTP endpoint, configured by
 //!   `base_url`, `api_key`, and `model`.
 //!
@@ -22,7 +22,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use onde::inference::{ChatEngine, ChatMessage, ChatRole, EngineStatus, ToolDefinition};
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
@@ -89,7 +88,7 @@ impl FinishReason {
     /// Map a wire `finish_reason`. OpenAI's spellings are `length` and
     /// `content_filter`; gateways in front of other providers sometimes pass
     /// the upstream's own word through, so those are accepted too.
-    fn from_wire(reason: Option<&str>) -> Self {
+    pub(crate) fn from_wire(reason: Option<&str>) -> Self {
         match reason {
             Some("length" | "max_tokens") => Self::Length,
             Some("content_filter" | "refusal") => Self::ContentFilter,
@@ -111,7 +110,7 @@ pub const DEFAULT_CONTEXT_TOKEN_BUDGET: usize = 24_000;
 pub const COMPACT_KEEP_LAST: usize = 6;
 
 /// The summarization request sent to the model when compacting history.
-const SUMMARIZE_PROMPT: &str = "Summarize this coding session so far: decisions made, \
+pub(crate) const SUMMARIZE_PROMPT: &str = "Summarize this coding session so far: decisions made, \
     files touched, current state, open items. Be concise and factual.";
 
 /// Largest transcript (in estimated tokens, see [`estimate_tokens`]) sent to
@@ -125,7 +124,7 @@ const SUMMARIZE_PROMPT: &str = "Summarize this coding session so far: decisions 
 /// round inside the window the model actually has; the oldest and newest
 /// exchanges carry the intent and the current state, while the truncated
 /// middle is the part a summary can afford to lose.
-const SUMMARY_TRANSCRIPT_TOKEN_CAP: usize = 12_000;
+pub(crate) const SUMMARY_TRANSCRIPT_TOKEN_CAP: usize = 12_000;
 
 /// Trim `transcript` to about `cap` estimated tokens by cutting whole lines
 /// from the middle, keeping the opening and closing exchanges.
@@ -140,7 +139,7 @@ const SUMMARY_TRANSCRIPT_TOKEN_CAP: usize = 12_000;
 /// (a single huge message, or a giant final tool result) can't be cut on a
 /// line, so the newest `cap` worth of text is kept instead and the head goes:
 /// the newest exchanges are the ones the summary can least afford to lose.
-fn truncate_transcript_middle(transcript: &str, cap: usize) -> String {
+pub(crate) fn truncate_transcript_middle(transcript: &str, cap: usize) -> String {
     let budget = cap * 4; // estimate_tokens is chars / 4; invert it.
     if transcript.len() <= budget {
         return transcript.to_string();
@@ -591,397 +590,6 @@ pub trait InferenceBackend: Send + Sync {
     /// an over-budget session stuck; an `Err` here means even that fallback
     /// could not fit the history in the budget.
     async fn compact_history(&self, keep_last: usize) -> Result<(), BackendError>;
-}
-
-// ── Local backend (onde ChatEngine) ──────────────────────────────────────────────
-
-/// On-device inference. A thin adapter over `onde::ChatEngine`.
-pub struct LocalBackend {
-    engine: Arc<ChatEngine>,
-    /// History restored before an on-device model is loaded. Onde ignores
-    /// `push_history` while unloaded, so keep the snapshot here until the
-    /// engine can accept it instead of silently dropping a loaded session.
-    pending_history: Mutex<Option<Vec<serde_json::Value>>>,
-}
-
-impl LocalBackend {
-    pub fn new(engine: Arc<ChatEngine>) -> Self {
-        Self {
-            engine,
-            pending_history: Mutex::new(None),
-        }
-    }
-
-    async fn apply_pending_history(&self) -> Result<(), BackendError> {
-        if self.pending_history.lock().await.is_none() {
-            return Ok(());
-        }
-        let status = self.engine.info().await.status;
-        if status != EngineStatus::Ready {
-            return Err(format!(
-                "on-device model is not ready to restore session history (status: {status})"
-            ));
-        }
-        let Some(history) = self.pending_history.lock().await.take() else {
-            return Ok(());
-        };
-
-        self.engine.clear_history().await;
-        for entry in history {
-            let role = entry["role"].as_str().unwrap_or("");
-            // The on-device engine keeps text only, so an image attached
-            // while a cloud model was active stays behind here.
-            let content = message_text(&entry);
-            // Tool-call-only assistant entries and empty tool results carry no
-            // text a plain chat history can replay; drop them.
-            if content.is_empty() && role != "user" && role != "system" {
-                continue;
-            }
-            let message = match role {
-                "system" => ChatMessage::system(content),
-                "user" => ChatMessage::user(content),
-                "assistant" => ChatMessage::assistant(content),
-                // Tool results flatten to plain text (MVP; acceptable loss).
-                "tool" => ChatMessage::user(format!("[tool result]\n{content}")),
-                _ => continue,
-            };
-            self.engine.push_history(message).await;
-        }
-        Ok(())
-    }
-}
-
-fn to_onde_tools(tools: &[ToolSpec]) -> Vec<ToolDefinition> {
-    tools
-        .iter()
-        .map(|tool| ToolDefinition {
-            name: tool.name.clone(),
-            description: tool.description.clone(),
-            parameters_schema: tool.parameters_schema.clone(),
-        })
-        .collect()
-}
-
-#[async_trait]
-impl InferenceBackend for LocalBackend {
-    async fn send_message_with_tools(
-        &self,
-        text: &str,
-        tools: &[ToolSpec],
-        sink: Option<&TokenSink>,
-    ) -> Result<TurnResult, BackendError> {
-        self.apply_pending_history().await?;
-        // onde's tool-aware path is non-streaming: it has to buffer the whole
-        // reply to detect tool calls. We can only stream when no tools are on
-        // offer (a plain answer), which is exactly the tools-disabled case.
-        if let Some(sink) = sink
-            && tools.is_empty()
-        {
-            let rx = self
-                .engine
-                .stream_message(text)
-                .await
-                .map_err(|error| error.to_string())?;
-            return drain_onde_stream(rx, sink).await;
-        }
-
-        let onde_tools = to_onde_tools(tools);
-        let result = self
-            .engine
-            .send_message_with_tools(text, &onde_tools)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(onde_result_to_turn(result))
-    }
-
-    async fn send_tool_results(
-        &self,
-        results: Vec<ToolResult>,
-        tools: &[ToolSpec],
-        allow_tool_calls: bool,
-        sink: Option<&TokenSink>,
-    ) -> Result<TurnResult, BackendError> {
-        self.apply_pending_history().await?;
-        let onde_results: Vec<onde::inference::ToolResult> = results
-            .into_iter()
-            .map(|result| onde::inference::ToolResult {
-                tool_call_id: result.tool_call_id,
-                content: result.content,
-            })
-            .collect();
-
-        // A forced-text round is the only round onde can stream, since no
-        // further tool calls are parsed.
-        if let Some(sink) = sink
-            && !allow_tool_calls
-        {
-            let rx = self
-                .engine
-                .stream_tool_results(onde_results, None)
-                .await
-                .map_err(|error| error.to_string())?;
-            return drain_onde_stream(rx, sink).await;
-        }
-
-        let onde_tools = allow_tool_calls.then(|| to_onde_tools(tools));
-        let result = self
-            .engine
-            .send_tool_results(onde_results, onde_tools.as_deref())
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(onde_result_to_turn(result))
-    }
-
-    async fn record_cancelled_tool_results(&self, _results: Vec<ToolResult>) {
-        // onde's public API cannot append tool-result history entries without
-        // running another inference round, so the dangling tool call stays in
-        // its history. The chat template replays it as-is, which local models
-        // tolerate — worst case the model re-issues the call next turn.
-    }
-
-    fn is_remote(&self) -> bool {
-        false
-    }
-
-    async fn history_snapshot(&self) -> Vec<serde_json::Value> {
-        if let Some(history) = self.pending_history.lock().await.as_ref() {
-            return history.clone();
-        }
-        // onde's `history()` already flattens tool entries: assistant tool
-        // calls become plain assistant text and tool results are omitted, so
-        // the snapshot is lossy for tool-heavy turns (acceptable in this MVP).
-        self.engine
-            .history()
-            .await
-            .iter()
-            .map(|message| {
-                serde_json::json!({
-                    "role": message.role.to_string(),
-                    "content": message.content,
-                })
-            })
-            .collect()
-    }
-
-    async fn restore_history(&self, history: Vec<serde_json::Value>) {
-        *self.pending_history.lock().await = Some(history);
-        if self.engine.info().await.status == EngineStatus::Ready {
-            // Ready was just observed, so failure here can only mean a status
-            // transition; keep the pending copy for the next inference call.
-            let _ = self.apply_pending_history().await;
-        }
-    }
-
-    async fn compact_history(&self, keep_last: usize) -> Result<(), BackendError> {
-        self.apply_pending_history().await?;
-        let snapshot = self.engine.history().await;
-
-        // Leading system messages carry session context; keep them all.
-        let system: Vec<ChatMessage> = snapshot
-            .iter()
-            .take_while(|message| message.role == ChatRole::System)
-            .cloned()
-            .collect();
-        let mut non_system: Vec<ChatMessage> = snapshot
-            .into_iter()
-            .filter(|message| message.role != ChatRole::System)
-            .collect();
-
-        // One plain (tool-free) inference round produces the summary. Note the
-        // cap only bounds this request's own payload: the engine still replays
-        // its full (over-budget) history underneath it, so an already
-        // over-budget local session usually fails here and lands in the
-        // fallback below — the cap is about not making the doomed round worse.
-        let transcript = truncate_transcript_middle(
-            &chat_messages_transcript(&non_system),
-            SUMMARY_TRANSCRIPT_TOKEN_CAP,
-        );
-
-        // Keep the opening request verbatim; the tail is taken from what is
-        // left so the pin is neither duplicated nor counted against `keep_last`.
-        let pin = take_pinned_first_chat_message(&mut non_system);
-        let tail_start = non_system.len().saturating_sub(keep_last);
-        let tail: Vec<ChatMessage> = non_system[tail_start..].to_vec();
-
-        let result = self
-            .engine
-            .send_message(format!("{transcript}\n\n{SUMMARIZE_PROMPT}"))
-            .await
-            .map_err(|error| error.to_string());
-
-        let rebuild: Vec<ChatMessage> = match result {
-            Ok(result) => {
-                // Local models may reason in <think> blocks; keep only the visible part.
-                let (_think, summary) = crate::chat::strip_think_blocks(&result.text);
-                let summary_message =
-                    ChatMessage::user(format!("[Conversation summary]\n{summary}"));
-                let mut rebuilt = system.clone();
-                rebuilt.extend(pin.clone());
-                rebuilt.push(summary_message.clone());
-                rebuilt.extend(tail.clone());
-
-                // Drop the pin if it pushes the rebuild over budget, as the
-                // fallback does; otherwise re-pinning it loops compaction every
-                // round. `truncate_chat_messages_to_budget` uses the same
-                // chars-vs-(budget * 4) convention.
-                let budget_chars = DEFAULT_CONTEXT_TOKEN_BUDGET * 4;
-                let rebuilt_chars: usize = rebuilt.iter().map(|m| m.content.len()).sum();
-                if pin.is_some() && rebuilt_chars > budget_chars {
-                    let mut without_pin = system;
-                    without_pin.push(summary_message);
-                    without_pin.extend(tail);
-                    without_pin
-                } else {
-                    rebuilt
-                }
-            }
-            Err(error) => {
-                log::warn!(
-                    "local summarization round failed ({error}); falling back to plain truncation"
-                );
-                // Same deterministic shrink as the remote path, on the plain
-                // chat shapes the engine holds (its history has no tool-call
-                // structure, so there are no orphaned tool results to guard).
-                match truncate_chat_messages_keeping_pin(system, pin, tail) {
-                    Some(rebuilt) => rebuilt,
-                    // The system messages alone overflow the window: unrecoverable.
-                    None => return Err(error),
-                }
-            }
-        };
-
-        self.engine.clear_history().await;
-        for message in rebuild {
-            self.engine.push_history(message).await;
-        }
-        Ok(())
-    }
-}
-
-/// The local counterpart of `take_pinned_first_message`.
-fn take_pinned_first_chat_message(non_system: &mut Vec<ChatMessage>) -> Option<ChatMessage> {
-    let first = non_system.first()?;
-    (first.role == ChatRole::User && is_pinnable_user_content(&first.content))
-        .then(|| non_system.remove(0))
-}
-
-/// The local counterpart of `truncate_history_keeping_pin`.
-fn truncate_chat_messages_keeping_pin(
-    system: Vec<ChatMessage>,
-    pin: Option<ChatMessage>,
-    tail: Vec<ChatMessage>,
-) -> Option<Vec<ChatMessage>> {
-    if let Some(pin) = pin {
-        let mut prefix = system.clone();
-        prefix.push(pin);
-        if let Some(rebuilt) = truncate_chat_messages_to_budget(prefix, tail.clone()) {
-            return Some(rebuilt);
-        }
-    }
-    truncate_chat_messages_to_budget(system, tail)
-}
-
-/// The local counterpart of `truncate_history_to_budget`: system messages, the
-/// truncation placeholder, and the newest of `tail` that fit the budget.
-///
-/// The tail may drain to empty. A newest message that overflows the window on
-/// its own (a giant tool result, the very thing that triggers compaction) is
-/// dropped rather than failing the session, so `None` only means the system
-/// messages alone don't fit.
-fn truncate_chat_messages_to_budget(
-    system: Vec<ChatMessage>,
-    mut tail: Vec<ChatMessage>,
-) -> Option<Vec<ChatMessage>> {
-    let budget = DEFAULT_CONTEXT_TOKEN_BUDGET * 4; // estimate_tokens is chars / 4.
-    let fixed_chars: usize = system
-        .iter()
-        .map(|message| message.content.len())
-        .sum::<usize>()
-        + TRUNCATION_PLACEHOLDER.len();
-    if fixed_chars > budget {
-        return None;
-    }
-
-    let mut tail_chars: usize = tail.iter().map(|message| message.content.len()).sum();
-    let mut drop = 0;
-    while fixed_chars + tail_chars > budget {
-        tail_chars -= tail[drop].content.len();
-        drop += 1;
-    }
-    tail.drain(..drop);
-
-    let mut rebuilt = system;
-    rebuilt.push(ChatMessage::user(TRUNCATION_PLACEHOLDER.to_string()));
-    rebuilt.extend(tail);
-    Some(rebuilt)
-}
-
-/// Flatten `onde` chat messages into the transcript shape summarization
-/// expects (the local engine's history has no tool-call structure, so this is
-/// a plain role/content rendering).
-fn chat_messages_transcript(history: &[ChatMessage]) -> String {
-    history
-        .iter()
-        .filter(|message| message.role != ChatRole::System && !message.content.trim().is_empty())
-        .map(|message| format!("{}: {}", message.role, message.content))
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-/// Drain an onde streaming receiver, forwarding each token to `sink` and
-/// assembling the full text. onde reports stream failures as a final chunk whose
-/// `finish_reason` is `"error: …"`; surface those as a backend error.
-async fn drain_onde_stream(
-    mut rx: tokio::sync::mpsc::Receiver<onde::inference::StreamChunk>,
-    sink: &TokenSink,
-) -> Result<TurnResult, BackendError> {
-    let mut text = String::new();
-    let mut finish = FinishReason::default();
-    while let Some(chunk) = rx.recv().await {
-        if !chunk.delta.is_empty() {
-            text.push_str(&chunk.delta);
-            // The receiver is the UI; if it's gone the turn is being cancelled,
-            // so stop assembling rather than spinning the model to completion.
-            // onde reports reasoning as inline `<think>` tags in `delta`, so it
-            // is visible content that a downstream consumer splits out.
-            if sink.send(TokenChunk::Visible(chunk.delta)).is_err() {
-                break;
-            }
-        }
-        if chunk.done {
-            if let Some(reason) = chunk.finish_reason.as_deref()
-                && let Some(message) = reason.strip_prefix("error: ")
-            {
-                return Err(message.to_string());
-            }
-            finish = FinishReason::from_wire(chunk.finish_reason.as_deref());
-            break;
-        }
-    }
-    Ok(TurnResult {
-        text,
-        tool_calls: Vec::new(),
-        finish,
-        context_tokens: None,
-    })
-}
-
-/// Convert an `onde` tool-aware result into the neutral [`TurnResult`].
-fn onde_result_to_turn(result: onde::inference::ToolAwareResult) -> TurnResult {
-    TurnResult {
-        finish: FinishReason::from_wire(Some(&result.finish_reason)),
-        context_tokens: None,
-        text: result.text,
-        tool_calls: result
-            .tool_calls
-            .into_iter()
-            .map(|call| ToolCall {
-                id: call.id,
-                name: call.function_name,
-                arguments: call.arguments,
-            })
-            .collect(),
-    }
 }
 
 // ── OpenAI-compatible backend ─────────────────────────────────────────────────────
@@ -2004,7 +1612,7 @@ impl InferenceBackend for OpenAiBackend {
 /// `estimate_tokens` units. A third of the context budget: big enough for a
 /// long task description, small enough that pinning it cannot keep the history
 /// over budget and trigger compaction on every round.
-const PINNED_MESSAGE_TOKEN_CAP: usize = 8_000;
+pub(crate) const PINNED_MESSAGE_TOKEN_CAP: usize = 8_000;
 
 /// Whether `content`, sent as a user message, should survive compaction
 /// verbatim as the opening request of the session.
@@ -2012,7 +1620,7 @@ const PINNED_MESSAGE_TOKEN_CAP: usize = 8_000;
 /// A restored summary or truncation placeholder is derived text, not a
 /// request, and a message over [`PINNED_MESSAGE_TOKEN_CAP`] is summarized like
 /// any other.
-fn is_pinnable_user_content(content: &str) -> bool {
+pub(crate) fn is_pinnable_user_content(content: &str) -> bool {
     !content.starts_with("[Conversation summary]")
         && !content.starts_with(TRUNCATION_PLACEHOLDER)
         && estimate_tokens(&[serde_json::json!({ "role": "user", "content": content })])
@@ -2050,7 +1658,7 @@ fn truncate_history_keeping_pin(
 
 /// The placeholder message replacing dropped history when compaction falls
 /// back to plain truncation (the model reads it, so it explains the gap).
-const TRUNCATION_PLACEHOLDER: &str = "[Older conversation omitted: the session outgrew \
+pub(crate) const TRUNCATION_PLACEHOLDER: &str = "[Older conversation omitted: the session outgrew \
      the context window and the summarization service was unavailable. Earlier \
      messages were dropped, so answers may lack that context.]";
 
@@ -2988,44 +2596,6 @@ mod tests {
         assert_eq!(restored.history_snapshot().await, snapshot);
     }
 
-    #[tokio::test]
-    async fn local_restore_replaces_engine_history_and_system_context() {
-        let engine = Arc::new(ChatEngine::new());
-        let backend = LocalBackend::new(Arc::clone(&engine));
-        backend
-            .restore_history(vec![
-                serde_json::json!({ "role": "system", "content": "thread A context" }),
-                serde_json::json!({ "role": "user", "content": "thread A question" }),
-            ])
-            .await;
-
-        backend
-            .restore_history(vec![
-                serde_json::json!({ "role": "system", "content": "thread B context" }),
-                serde_json::json!({ "role": "user", "content": "thread B question" }),
-            ])
-            .await;
-
-        let restored = backend.history_snapshot().await;
-        assert_eq!(restored.len(), 2, "{restored:#?}");
-        assert_eq!(restored[0]["content"], "thread B context");
-        assert_eq!(restored[1]["content"], "thread B question");
-        assert!(
-            restored.iter().all(|message| !message["content"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("thread A")),
-            "restore_history must replace, not append to, the local engine: {restored:#?}"
-        );
-
-        let error = backend
-            .send_message_with_tools("must not run", &[], None)
-            .await
-            .unwrap_err();
-        assert!(error.contains("not ready"), "{error}");
-        assert_eq!(backend.history_snapshot().await, restored);
-    }
-
     /// Minimal scripted OpenAI-compatible endpoint: accepts one HTTP request on
     /// a std listener and answers with a fixed non-streaming completion. The
     /// receiver yields the request body the backend actually put on the wire.
@@ -3756,44 +3326,6 @@ mod tests {
         assert!(estimate_tokens(&history) <= DEFAULT_CONTEXT_TOKEN_BUDGET);
     }
 
-    #[test]
-    fn local_pin_helpers_follow_the_same_rules() {
-        let mut messages = vec![ChatMessage::user("request"), ChatMessage::user("later")];
-        let pin = take_pinned_first_chat_message(&mut messages);
-        assert_eq!(pin.map(|m| m.content), Some("request".to_string()));
-        assert_eq!(messages.len(), 1);
-
-        let mut summary = vec![ChatMessage::user("[Conversation summary]\nold")];
-        assert!(take_pinned_first_chat_message(&mut summary).is_none());
-        assert_eq!(summary.len(), 1);
-
-        let mut huge = vec![ChatMessage::user(
-            "x".repeat(PINNED_MESSAGE_TOKEN_CAP * 4 + 400),
-        )];
-        assert!(take_pinned_first_chat_message(&mut huge).is_none());
-
-        // The pin leads the rebuild; when it cannot fit beside the system
-        // messages the rebuild drops it instead of failing.
-        let rebuilt = truncate_chat_messages_keeping_pin(
-            vec![ChatMessage::system("sys")],
-            Some(ChatMessage::user("request")),
-            vec![ChatMessage::user("newest")],
-        )
-        .unwrap();
-        let texts: Vec<&str> = rebuilt.iter().map(|m| m.content.as_str()).collect();
-        assert_eq!(texts, ["sys", "request", TRUNCATION_PLACEHOLDER, "newest"]);
-
-        let system_len = (DEFAULT_CONTEXT_TOKEN_BUDGET - 100) * 4;
-        let rebuilt = truncate_chat_messages_keeping_pin(
-            vec![ChatMessage::system("s".repeat(system_len))],
-            Some(ChatMessage::user("p".repeat(1_000))),
-            Vec::new(),
-        )
-        .unwrap();
-        assert_eq!(rebuilt.len(), 2, "pin dropped: {}", rebuilt.len());
-        assert_eq!(rebuilt[1].content, TRUNCATION_PLACEHOLDER);
-    }
-
     /// Compacting a tool-heavy session must not put tool shapes on the wire.
     /// The summarization round offers no `tools`, and endpoints reject tool
     /// calls and tool results that arrive without a schema — which used to make
@@ -4028,49 +3560,6 @@ mod tests {
         })];
 
         assert!(truncate_history_to_budget(&system, Vec::new()).is_none());
-    }
-
-    /// Review follow-up: the local fallback recovers from a newest message
-    /// that overflows the window on its own, the same way the remote one does.
-    #[test]
-    fn local_truncation_fallback_drops_an_oversized_final_message() {
-        let system = vec![ChatMessage::system("sys")];
-        let tail = vec![
-            ChatMessage::user("hi"),
-            ChatMessage::user("y".repeat(DEFAULT_CONTEXT_TOKEN_BUDGET * 4 + 1000)),
-        ];
-
-        let rebuilt = truncate_chat_messages_to_budget(system, tail).unwrap();
-
-        assert_eq!(rebuilt.len(), 2, "{rebuilt:?}");
-        assert_eq!(rebuilt[0].content, "sys");
-        assert_eq!(rebuilt[1].content, TRUNCATION_PLACEHOLDER);
-    }
-
-    #[test]
-    fn local_truncation_fallback_keeps_the_newest_messages_that_fit() {
-        let big = DEFAULT_CONTEXT_TOKEN_BUDGET * 4 / 2;
-        let tail = vec![
-            ChatMessage::user("a".repeat(big)),
-            ChatMessage::user("b".repeat(big)),
-            ChatMessage::user("newest"),
-        ];
-
-        let rebuilt = truncate_chat_messages_to_budget(Vec::new(), tail).unwrap();
-
-        assert_eq!(rebuilt.len(), 3, "oldest dropped, rest kept");
-        assert_eq!(rebuilt[0].content, TRUNCATION_PLACEHOLDER);
-        assert!(rebuilt[1].content.starts_with('b'));
-        assert_eq!(rebuilt[2].content, "newest");
-    }
-
-    #[test]
-    fn local_truncation_fallback_reports_when_the_system_messages_overflow() {
-        let system = vec![ChatMessage::system(
-            "s".repeat(DEFAULT_CONTEXT_TOKEN_BUDGET * 4 + 1000),
-        )];
-
-        assert!(truncate_chat_messages_to_budget(system, Vec::new()).is_none());
     }
 
     /// Review follow-up: head and tail share the budget, so the trimmed
