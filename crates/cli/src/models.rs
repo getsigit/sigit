@@ -11,6 +11,7 @@ pub(crate) use crate::setup::ModelCacheHealth;
 /// A selectable model: an on-device GGUF model, or the placeholder that stands
 /// for a cloud tier or endpoint (no files).
 #[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "on-device"), allow(dead_code))]
 pub(crate) struct ModelConfig {
     /// HuggingFace repository ID, or `sigit-cloud:<tier>`.
     pub(crate) model_id: String,
@@ -185,7 +186,7 @@ pub(crate) fn build_model_picker_items() -> Vec<ModelPickerItem> {
     }
 
     // ── 3. Fallback (on-device default when nothing else is present) ─────
-    if items.is_empty() {
+    if items.is_empty() && on_device::AVAILABLE {
         let config = on_device::platform_default_model_config();
         let tool_calling = is_tool_calling(&config.model_id);
         let max_tokens = max_tokens_for(&config.model_id);

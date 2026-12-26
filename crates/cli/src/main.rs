@@ -805,6 +805,10 @@ fn persisted_todos_to_plan(session: &SessionId) -> Option<Plan> {
     Some(Plan::new(entries))
 }
 
+/// What a cloud-only build answers a prompt with while nothing can serve it.
+const SIGN_IN_TO_PROMPT: &str = "Sign in with `/login` (or the Authenticate button) to use \
+    siGit Code Cloud. This build has no on-device inference.";
+
 /// Shown when a siGit Code Cloud tier is selected without a signed-in account.
 const CLOUD_LOGIN_PROMPT: &str = "siGit Code Cloud needs an account. Sign in with \
     `/login <email> <password>` (or the Authenticate button), then pick the tier again. \
@@ -1867,6 +1871,7 @@ impl SiGitAgent {
         // unreachable — parse_slash always matches built-ins first — so skip
         // advertising the shadowed duplicate rather than confuse the client.
         let built_in_names: Vec<String> = commands.iter().map(|c| c.name.to_string()).collect();
+        commands.retain(|command| !on_device::hides_command(&command.name));
         for command in commands::discover_commands() {
             if built_in_names.contains(&command.name) {
                 log::warn!(
@@ -1889,7 +1894,12 @@ impl SiGitAgent {
         // Skills come last, so `/` in the client lists them next to the
         // commands. A skill sharing a name with a built-in or custom command
         // is unreachable as `/name` (those win), so it is not advertised.
-        let taken: Vec<String> = commands.iter().map(|c| c.name.to_string()).collect();
+        // Hidden built-ins still win over a skill of the same name.
+        let taken: Vec<String> = commands
+            .iter()
+            .map(|c| c.name.to_string())
+            .chain(built_in_names)
+            .collect();
         for skill in skills::discover_skills() {
             if taken.contains(&skill.name) {
                 log::warn!(
@@ -3364,6 +3374,7 @@ impl SiGitAgent {
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }
         self.reinstall_for_tools(&session_id).await?;
+        self.connect_remote_if_cloud_only().await;
         if cancellation.cancelled.load(Ordering::Acquire) {
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }
@@ -3569,6 +3580,12 @@ impl SiGitAgent {
             session_id,
             user_text.chars().take(80).collect::<String>()
         );
+
+        if !on_device::AVAILABLE && !self.backend.lock().await.is_remote() {
+            self.send_assistant_message(cx, session_id, SIGN_IN_TO_PROMPT)
+                .ok();
+            return Ok(PromptResponse::new(StopReason::EndTurn));
+        }
 
         // The active backend drives the turn. Snapshot it once so a mid-turn
         // model switch doesn't split the conversation across backends.
@@ -4429,6 +4446,25 @@ impl SiGitAgent {
         tools::abort_session_tools(&session_id.to_string());
     }
 
+    /// In a cloud-only build, put the live session on a remote backend if it
+    /// has none and one is available now: the provider override, else its
+    /// cloud tier once somebody has signed in.
+    async fn connect_remote_if_cloud_only(&self) {
+        if on_device::AVAILABLE || self.backend.lock().await.is_remote() {
+            return;
+        }
+        let model_id = self.current_model.lock().unwrap().model_id.clone();
+        if let Some(cfg) = provider::active_provider() {
+            register_subagent_factory_for(&cfg);
+            self.install_remote_backend(cfg, model_id).await;
+            return;
+        }
+        let tier = model_id
+            .strip_prefix("sigit-cloud:")
+            .unwrap_or(provider::DEFAULT_CLOUD_TIER);
+        self.switch_to_cloud_tier(tier).await;
+    }
+
     /// Swap the active backend to a siGit Code Cloud tier and reflect it as the
     /// current model so the picker shows it selected. Returns the tier's display
     /// name on success, or `None` when no account is signed in (caller prompts
@@ -4550,7 +4586,11 @@ impl SiGitAgent {
                     *self.current_model.lock().unwrap() = default_local_model_config();
                     self.reset_to_local_backend().await;
                     let _ = settings::set_local_inference(true);
-                    "Signed out — back to on-device. Pick a model with /models.".to_string()
+                    if on_device::AVAILABLE {
+                        "Signed out — back to on-device. Pick a model with /models.".to_string()
+                    } else {
+                        "Signed out. Use /login to sign back in.".to_string()
+                    }
                 }
             },
             None => {
@@ -4699,7 +4739,7 @@ impl SiGitAgent {
         self.activate_session(&args.session_id).await?;
 
         // ── Local Inference toggle ──────────────────────────────────────────
-        if args.config_id.0.as_ref() == LOCAL_INFERENCE_CONFIG_ID {
+        if on_device::AVAILABLE && args.config_id.0.as_ref() == LOCAL_INFERENCE_CONFIG_ID {
             // A toggle sends a boolean, the select fallback one of its ids.
             let enabled = match (
                 args.value.as_bool(),
@@ -5382,21 +5422,31 @@ fn build_config_options_for(current_model_id: &str, session_key: &str) -> Vec<Se
     .category(SessionConfigOptionCategory::Mode)
     .description("How tool calls are approved for this session");
 
+    // There is nothing to toggle without an engine.
+    let local_option = on_device::AVAILABLE.then_some(local_option);
+
     if groups.is_empty() {
-        return vec![local_option, permission_option];
+        return local_option
+            .into_iter()
+            .chain([permission_option])
+            .collect();
     }
 
     let current_value = SessionConfigValueId::new(current_model_id);
 
-    vec![
-        SessionConfigOption::select(MODEL_CONFIG_ID, "Model", current_value, groups)
-            .category(SessionConfigOptionCategory::Model)
-            .description(
-                "On-device models or siGit Code Cloud tiers, depending on Local inference",
-            ),
-        local_option,
-        permission_option,
-    ]
+    let model_description = if on_device::AVAILABLE {
+        "On-device models or siGit Code Cloud tiers, depending on Local inference"
+    } else {
+        "siGit Code Cloud tiers"
+    };
+    let model_option = SessionConfigOption::select(MODEL_CONFIG_ID, "Model", current_value, groups)
+        .category(SessionConfigOptionCategory::Model)
+        .description(model_description);
+
+    [Some(model_option), local_option, Some(permission_option)]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn other_inference_kind(kind: models::InferenceKind) -> models::InferenceKind {
@@ -5690,12 +5740,18 @@ async fn exec_slash_acp(
     command: SlashCommand,
 ) -> agent_client_protocol::Result<PromptResponse> {
     match command {
+        SlashCommand::Local(_) | SlashCommand::Load if !on_device::AVAILABLE => {
+            agent
+                .send_assistant_message(cx, session_id, on_device::NOT_BUILT)
+                .ok();
+        }
         SlashCommand::Help => {
             agent
                 .send_assistant_message(
                     cx,
                     session_id,
-                    "/help          - show this message\n\
+                    on_device::help_text(
+                        "/help          - show this message\n\
                      /models        - list available models\n\
                      /models N      - switch to model N\n\
                      /local [on|off]- toggle on-device inference mode\n\
@@ -5716,6 +5772,7 @@ async fn exec_slash_acp(
                      /clear         - wipe conversation history\n\
                      /status        - show engine status\n\
                      /exit          - end this turn",
+                    ),
                 )
                 .ok();
         }
@@ -5822,6 +5879,16 @@ async fn exec_slash_acp(
                 Err(error) => format!("Compaction failed: {error}"),
             };
             agent.send_assistant_message(cx, session_id, message).ok();
+        }
+        SlashCommand::Status if !on_device::AVAILABLE => {
+            let model = agent.current_model.lock().unwrap().display_name.clone();
+            let inference = if agent.backend.lock().await.is_remote() {
+                "remote"
+            } else {
+                "not signed in"
+            };
+            let report = format!("model: {model}  inference: {inference}");
+            agent.send_assistant_message(cx, session_id, report).ok();
         }
         SlashCommand::Status => {
             let info = agent.engine.info().await;
@@ -6269,7 +6336,7 @@ async fn run_interactive(tty: std::fs::File, mut cleanup_tty: std::fs::File) -> 
                         (backend, label)
                     }
                     None => {
-                        if !settings::local_inference_enabled() {
+                        if on_device::AVAILABLE && !settings::local_inference_enabled() {
                             log::warn!(
                                 "local inference is off but no account is signed in; \
                                  bringing up on-device. Run /login or /local on."
@@ -7102,10 +7169,12 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    #[cfg(feature = "on-device")]
     fn catalogue_config(model_id: &str) -> ModelConfig {
         on_device::model_config(model_id).expect("supported model")
     }
 
+    #[cfg(feature = "on-device")]
     fn picker_item(
         config: ModelConfig,
         source: models::ModelSource,
@@ -7134,6 +7203,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "on-device")]
     fn sample_picker(active_first: models::InferenceKind) -> Vec<models::ModelPickerItem> {
         let cloud = [
             picker_item(
@@ -7165,6 +7235,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "on-device")]
     #[test]
     fn models_list_groups_by_mode_with_cloud_active() {
         let items = sample_picker(models::InferenceKind::Cloud);
@@ -7186,6 +7257,7 @@ mod tests {
         assert!(groups[1].rows.starts_with("3. "));
     }
 
+    #[cfg(feature = "on-device")]
     #[test]
     fn models_list_marks_local_active() {
         let items = sample_picker(models::InferenceKind::Local);
@@ -7494,6 +7566,7 @@ mod tests {
         .expect("cancel notification should remain available to the prompt task");
     }
 
+    #[cfg(feature = "on-device")]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // the lock guards process-global cwd/env for the whole test
     async fn signing_out_moves_every_cloud_session_on_device() {
@@ -8638,6 +8711,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "on-device")]
     #[test]
     fn acp_config_option_labels_show_context_window() {
         // The picker reads the permission default, the local-inference
@@ -8682,6 +8756,7 @@ mod tests {
         assert!(model_kind_of("Qwen/Qwen3-4B-GGUF") == models::InferenceKind::Local);
     }
 
+    #[cfg(feature = "on-device")]
     #[test]
     fn acp_model_picker_groups_by_inference_kind() {
         let _guard = crate::ENV_TEST_LOCK
@@ -8710,6 +8785,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "on-device")]
     fn acp_model_picker_groups_once() {
         fn model_option(current: &str) -> serde_json::Value {
             let options =
@@ -8780,6 +8856,7 @@ mod tests {
         assert!(ids(cloud).contains(&"sigit-cloud:oke"));
     }
 
+    #[cfg(feature = "on-device")]
     fn acp_config_option_labels_once() {
         let current = ModelConfig {
             model_id: "sigit-cloud:oke".to_string(),

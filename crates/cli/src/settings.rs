@@ -198,6 +198,11 @@ pub fn store(settings: &Settings) -> Result<(), String> {
 /// Whether on-device inference is the active mode. The `SIGIT_LOCAL_INFERENCE`
 /// env var, when set to a recognized boolean, overrides the stored value.
 pub fn local_inference_enabled() -> bool {
+    // A cloud-only build has no local mode, whatever the file it may share
+    // with a full build says.
+    if !crate::on_device::AVAILABLE {
+        return false;
+    }
     if let Ok(raw) = std::env::var(LOCAL_INFERENCE_ENV)
         && let Some(value) = parse_bool_env(&raw)
     {
@@ -208,6 +213,10 @@ pub fn local_inference_enabled() -> bool {
 
 /// Persist a new `local_inference` value, preserving any other settings.
 pub fn set_local_inference(enabled: bool) -> Result<(), String> {
+    // Leave the stored choice for the full build to find.
+    if !crate::on_device::AVAILABLE {
+        return Ok(());
+    }
     let mut settings = load();
     settings.local_inference = enabled;
     store(&settings)
@@ -237,7 +246,8 @@ pub fn permission_mode_explicit(tool_name: &str) -> Option<PermissionMode> {
     load().permissions.tools.get(tool_name).copied()
 }
 
-#[cfg(test)]
+// The one test here is about the local/cloud setting.
+#[cfg(all(test, feature = "on-device"))]
 mod tests {
     use super::*;
 
