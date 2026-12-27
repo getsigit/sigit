@@ -404,7 +404,7 @@ impl InferenceBackend for LocalBackend {
             .chat
             .send_message(format!("{transcript}\n\n{SUMMARIZE_PROMPT}"))
             .await
-            .map_err(|error| error.to_string());
+            .map_err(reply_error);
 
         let rebuild: Vec<ChatMessage> = match result {
             Ok(result) => {
