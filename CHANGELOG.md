@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.7.13
+
+A clearer error when an on-device model fails, and an optional build without the
+on-device engine.
+
+### Added
+
+- **A cloud-only build.** `cargo build --no-default-features` leaves out the
+  on-device engine. It uses siGit Code Cloud or your own OpenAI-compatible
+  endpoint, and has no `/load`, `/local` or Inference switch. The released
+  binaries are unchanged.
+
+### Changed
+
+- **The agent calls itself siGit Code.** The system prompt and the terminal
+  labels used to say siGit. The browser sign-in page shows the new siGit Code
+  mark.
+
+### Fixed
+
+- **An on-device model that produces invalid output says what to do.** The
+  sampler's `Invalid sampling probability at index 0: NaN`, or `invalid Metal
+  top-k softmax normalizer`, is replaced by a message that names GPU memory as a
+  possible cause and suggests a smaller model. The original goes to the log.
+
 ## 1.7.12
 
 A small fix to the command line.

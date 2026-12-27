@@ -46,6 +46,15 @@ These names are case-sensitive.
 - **Protocol acronym:** `ACP`
 - **Long form when needed:** `Agent Client Protocol (ACP)`
 
+## The other siGit names
+
+- **siGit Si** is the Git forge at sigit.si. `sigit.si` is only the address.
+- **siGit CICD** is the modular CI/CD product. It works with any forge: write
+  **siGit Si CICD**, "siGit CICD on siGit Si" or "siGit CICD on GitHub".
+- **Sigit AI** is the umbrella over everything siGit, in that case only.
+- **siGit** alone names the products as a family or the account they share,
+  never one product.
+
 ## First rule
 
 When you mean the product, write **`siGit Code`** exactly like that.
@@ -174,6 +183,13 @@ That includes:
 - `onde`
 
 Do not "smooth out" a brand name. Do not re-case package names to make a sentence look nicer. Rewrite around them.
+
+## Visual identity
+
+siGit Code, siGit Code Cloud and siGit Code Review share one mark (the wolf and
+crescent) and one palette: orange `#FE6D36`, ink `#15171A`, cream `#F4F1EC`.
+Green `#235843` is Onde Inference's, not ours. The mark, the colour rules and
+the files are in `docs/brand/sigit-code/` in `getsigit/sigit-app`.
 
 ## Quick checklist
 

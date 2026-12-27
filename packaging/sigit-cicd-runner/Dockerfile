@@ -3,13 +3,17 @@
 # arrives with the job, takes one job and exits, so the image holds no credentials and no
 # registration state.
 #
-# Two targets share one base:
+# Two targets share one base (runner, git, node, pnpm, jq, gh):
 #
-#   actions-runner     runner, git, node, pnpm, jq, gh   (the default)
-#   actions-runner-qa  the above plus browsers, a virtual display, ffmpeg, tauri-driver and xcrs
+#   sigit-cicd-runner     the base plus PostgreSQL, libyaml, clang and the Tauri build libraries,
+#                      running as the unprivileged user `runner`
+#   sigit-cicd-runner-qa  the base plus browsers, a virtual display, ffmpeg, tauri-driver and xcrs
 #
-#   docker build --target actions-runner    -t actions-runner    packaging/actions-runner
-#   docker build --target actions-runner-qa -t actions-runner-qa packaging/actions-runner
+#   docker build --target sigit-cicd-runner    -t sigit-cicd-runner    packaging/sigit-cicd-runner
+#   docker build --target sigit-cicd-runner-qa -t sigit-cicd-runner-qa packaging/sigit-cicd-runner
+#
+# Both targets record their software with software-report.sh. The release workflow passes
+# IMAGE_VERSION and SOURCE_SHA; without them the image calls itself `dev`.
 #
 # The image has to boot systemd: the microVM's init and its guest agent are units. See README.md
 # for turning the image into a root filesystem.
@@ -27,7 +31,7 @@ FROM rust:1-bookworm AS xcrs
 ARG XCRS_REV=571acdba8702f8cb620de4a807326ae0e3e5dd24
 RUN cargo install --git https://github.com/smbcloudXYZ/smbcloud-cli --rev "${XCRS_REV}" xcrs --locked --root /out
 
-FROM ${BASE} AS actions-runner
+FROM ${BASE} AS base
 
 LABEL org.opencontainers.image.source=https://github.com/getsigit/sigit \
       org.opencontainers.image.description="Guest image for GitHub Actions jobs in a microVM"
@@ -41,6 +45,10 @@ ARG NODE_SHA256=bdebee276e58d0ef5448f3d5ac12c67daa963dd5e0a9bb621a53d1cefbc852fd
 ARG PNPM_VERSION=10.34.9
 
 ENV DEBIAN_FRONTEND=noninteractive
+
+# What the base image already had, so the software list can name only what is installed here.
+RUN mkdir -p /usr/local/share/sigit-cicd-runner \
+    && apt-mark showmanual | sort > /usr/local/share/sigit-cicd-runner/base-packages.txt
 
 # Init, the packages the guest agent and the host tooling need (python3, git, CA certificates,
 # zlib), and the usual build tools.
@@ -86,7 +94,7 @@ RUN set -eu; \
 
 WORKDIR /workspace
 
-FROM actions-runner AS actions-runner-qa
+FROM base AS sigit-cicd-runner-qa
 
 LABEL org.opencontainers.image.description="Guest image for GitHub Actions jobs in a microVM, with browsers"
 
@@ -113,3 +121,48 @@ RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium webki
 
 COPY --from=tauri-driver /out/bin/tauri-driver /usr/local/bin/tauri-driver
 COPY --from=xcrs /out/bin/xcrs /usr/local/bin/xcrs
+# cargo's install records, for their versions in the software list.
+COPY --from=tauri-driver /out/.crates.toml /usr/local/share/sigit-cicd-runner/tauri-driver.crates.toml
+COPY --from=xcrs /out/.crates.toml /usr/local/share/sigit-cicd-runner/xcrs.crates.toml
+
+# The arguments come this late so a new version rebuilds only these layers.
+ARG IMAGE_VERSION=dev
+ARG SOURCE_SHA=
+COPY software-report.sh /usr/local/share/sigit-cicd-runner/software-report.sh
+RUN bash /usr/local/share/sigit-cicd-runner/software-report.sh sigit-cicd-runner-qa
+
+# Last, so a build without --target gives this one.
+FROM base AS sigit-cicd-runner
+
+# What service and desktop jobs need: PostgreSQL server binaries for a throwaway cluster per job,
+# libyaml headers for psych, clang with libclang for bindgen, and the libraries a Tauri app links.
+# They are baked in because the job cannot install them. The package's own PostgreSQL cluster is
+# dropped, since nothing here starts it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        postgresql libyaml-dev clang libclang-dev \
+        libwebkit2gtk-4.1-dev librsvg2-dev patchelf \
+    && pg_dropcluster 16 main \
+    && test -x /usr/lib/postgresql/16/bin/initdb \
+    && pkg-config --exists yaml-0.1 webkit2gtk-4.1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# This image runs as a container, where root in the job is root on the host, so jobs run as an
+# ordinary user with no sudo. The uid is the one that owns the files in the runner's tarball.
+RUN groupadd --gid 1001 runner \
+    && useradd --uid 1001 --gid runner --create-home --shell /bin/bash runner \
+    && chown -R runner:runner /opt/actions-runner /workspace
+
+ARG IMAGE_VERSION=dev
+ARG SOURCE_SHA=
+COPY software-report.sh /usr/local/share/sigit-cicd-runner/software-report.sh
+RUN bash /usr/local/share/sigit-cicd-runner/software-report.sh sigit-cicd-runner
+
+USER runner
+
+# As the job's user: the runner starts and can write beside itself, and PostgreSQL can create a
+# cluster.
+RUN test -w /opt/actions-runner \
+    && /opt/actions-runner/bin/Runner.Listener --version \
+    && /usr/lib/postgresql/16/bin/initdb -D /tmp/pg-check >/dev/null \
+    && rm -rf /tmp/pg-check

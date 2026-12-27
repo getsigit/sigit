@@ -92,6 +92,7 @@ workflows build and publish with `-p sigit`.
 ```sh
 cargo build                 # debug build
 cargo build --release       # release binary at target/release/sigit
+cargo build --no-default-features   # cloud-only: no on-device engine (no `onde`)
 cargo run -p sigit        # launches interactive TUI (stdin is a TTY)
 cargo test                  # CI runs: cargo test --locked --target <target>
 cargo clippy --tests -- -D warnings   # CI gate: clippy is -D warnings on all 4 targets
@@ -173,7 +174,7 @@ feeds results back. Neither the loop nor ACP/TUI surfaces depend on a concrete b
   `SYSTEM_PROMPT` bakes in smbCloud-specific context the agent should use when the repo is clearly
   smbCloud, and stay general otherwise.
 - **`crates/cli/src/backend.rs`** — the `InferenceBackend` trait and neutral types (`ToolSpec`, `ToolCall`,
-  `ToolResult`, `TurnResult`). Two impls: `LocalBackend` (on-device via `onde::ChatEngine`) and
+  `ToolResult`, `TurnResult`). Two impls: `on_device::LocalBackend` (the model in this process) and
   `OpenAiBackend` (any OpenAI-compatible HTTP endpoint). A `BackendError` is user-facing: the
   ACP prompt handler passes it to the client verbatim and the editor puts it in an error banner,
   so `describe_api_error` unwraps the OpenAI `{"error":{"message":…}}` envelope and shows that
@@ -231,6 +232,12 @@ feeds results back. Neither the loop nor ACP/TUI surfaces depend on a concrete b
   takes audio, because onde-cloud drops `input_audio` parts when it parses a request, so
   `provider::model_accepts_audio` says no for every `onde-*` id and yes for a user's own
   endpoint. If onde-cloud ever routes audio, give it a tier table like `IMAGE_TIERS`.
+- **`crates/cli/src/on_device/`** — everything that runs inference in this process, and the only
+  module that names the `onde` crate: `OnDeviceEngine`, `LocalBackend` and the downloadable model
+  catalogue. The rest of the crate uses `models::ModelConfig` and these types, so don't `use onde`
+  anywhere else. The default-on `on-device` cargo feature picks `engine.rs` or `unavailable.rs`,
+  a stand-in with the same API, so call sites need no `cfg`; what the user sees is decided by
+  `on_device::AVAILABLE`. Change both files together.
 - **`crates/cli/src/provider.rs`** — decides *which* backend serves inference. Resolution order, first match
   wins: (1) override via `OPENAI_BASE_URL`+`OPENAI_API_KEY` or active profile in
   `~/.config/sigit/providers.toml`; (2) siGit Code Cloud when logged in; (3) on-device.
@@ -576,10 +583,12 @@ request touching the image builds it without pushing. One-time setup on the pack
 public (the Fireactions hosts pull it without credentials), and under "Manage Actions access"
 getsigit/sigit has write access.
 
-`release-actions-runner-image` builds `ghcr.io/getsigit/actions-runner` and
-`ghcr.io/getsigit/actions-runner-qa` from `packaging/actions-runner/Dockerfile`, the guest images
+`release-sigit-cicd-runner-image` builds `ghcr.io/getsigit/sigit-cicd-runner` and
+`ghcr.io/getsigit/sigit-cicd-runner-qa` from `packaging/sigit-cicd-runner/Dockerfile`, the guest images
 for GitHub Actions jobs that run in a microVM. A push to `development` that touches that directory
-publishes both as `:latest` and `:<sha>`; a pull request builds them without pushing. It is not
+publishes both as `:latest`, `:<sha>` and `:<version>`, then commits their software lists to the
+`sigit-cicd-runner-software` branch and tags that commit `sigit-cicd-runner-<version>`; a pull request
+builds them without pushing. `software-report.sh` generates the lists. It is not
 part of the release fan-out, because the images hold no `sigit`. They hold no secrets either. Each
 package needs the same one-time setup: public, with write access for getsigit/sigit.
 

@@ -141,3 +141,46 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./packaging/windows/check-static-crt.ps1 -Path target/${{ matrix.target }}/debug/sigit.exe
+
+  cloud-only:
+    name: Cloud-only build — ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-latest
+
+          # The terminal UI is Unix-only, so dead code differs on Windows.
+          - name: Windows x86_64
+            os: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: cloud-only-${{ runner.os }}
+
+      - name: Check the inference engine is left out
+        shell: bash
+        run: |
+          tree=$(cargo tree --locked -p sigit --no-default-features -e normal --prefix none)
+          if grep -q '^onde ' <<<"$tree"; then
+            echo "onde is still a dependency without the on-device feature"
+            exit 1
+          fi
+
+      - name: Clippy
+        run: cargo clippy --locked -p sigit --no-default-features --tests -- -D warnings
+
+      - name: Test
+        run: cargo test --locked -p sigit --no-default-features

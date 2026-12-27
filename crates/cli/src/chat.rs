@@ -514,16 +514,14 @@ mod tui {
     use std::sync::Arc;
     use std::sync::mpsc as std_mpsc;
 
+    use crate::on_device::{self, EngineStatus, LocalBackend, OnDeviceEngine};
     use anyhow::Result;
     use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use futures::StreamExt;
-    use onde::inference::{ChatEngine, SamplingConfig};
 
     use super::{RepoItem, Tab};
     use crate::account::SessionState;
-    use crate::backend::{
-        InferenceBackend, LocalBackend, OpenAiBackend, TokenChunk, ToolResult, ToolSpec,
-    };
+    use crate::backend::{InferenceBackend, OpenAiBackend, TokenChunk, ToolResult, ToolSpec};
     use crate::models::{
         InferenceKind, ModelCacheHealth, ModelPickerItem, ModelSource, build_model_picker_items,
     };
@@ -1139,17 +1137,13 @@ mod tui {
             let Some(ref model_id) = self.switching_model_id else {
                 return;
             };
-            let cache_path = onde::hf_cache::model_cache_path(model_id);
+            let cache_path = on_device::model_cache_path(model_id);
             let downloaded = cache_path
                 .as_ref()
                 .filter(|p| p.exists())
                 .map(|p| dir_size_recursive(p))
                 .unwrap_or(0);
-            let expected = onde::inference::models::SUPPORTED_MODEL_INFO
-                .iter()
-                .find(|m| m.id == model_id.as_str())
-                .map(|m| m.expected_size_bytes)
-                .unwrap_or(0);
+            let expected = on_device::expected_model_size(model_id);
             self.download_progress = Some((downloaded, expected));
         }
 
@@ -1201,7 +1195,11 @@ mod tui {
                     Check::Pending => {}
                 }
             }
-            if self.backend.is_remote() {
+            if !on_device::AVAILABLE && !self.backend.is_remote() {
+                self.messages.push(ChatMessage::system(
+                    "Not signed in. Run /login to use siGit Code Cloud.",
+                ));
+            } else if self.backend.is_remote() {
                 self.messages.push(ChatMessage::system(format!(
                     "Current model: {}",
                     self.current_model_name
@@ -1229,7 +1227,7 @@ mod tui {
             // is_loading stays true so render_loading() keeps rendering.
         }
 
-        fn open_model_picker(&mut self, engine: &ChatEngine) {
+        fn open_model_picker(&mut self, engine: &OnDeviceEngine) {
             let current = crate::setup::load_selected_model();
             let current_name = crate::setup::load_selected_model_name().unwrap_or_else(|| {
                 futures::executor::block_on(engine.info())
@@ -1305,31 +1303,34 @@ mod tui {
         let mut lines = Vec::new();
 
         // State banner: which mode is active, and how to flip it.
-        let (state_word, state_style) = match active_kind {
-            InferenceKind::Local => (
-                "ON  (on-device)",
-                Style::default().fg(Color::Green).bg(Color::Black),
-            ),
-            InferenceKind::Cloud => (
-                "OFF (siGit Code Cloud)",
-                Style::default().fg(Color::Magenta).bg(Color::Black),
-            ),
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                "Local inference: ",
-                Style::default()
-                    .fg(Color::White)
-                    .bg(Color::Black)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(state_word, state_style.add_modifier(Modifier::BOLD)),
-            Span::styled(
-                "    toggle with /local on|off",
-                Style::default().fg(Color::DarkGray).bg(Color::Black),
-            ),
-        ]));
-        lines.push(Line::from("").style(Style::default().bg(Color::Black)));
+        // A cloud-only build has one mode, so no banner.
+        if on_device::AVAILABLE {
+            let (state_word, state_style) = match active_kind {
+                InferenceKind::Local => (
+                    "ON  (on-device)",
+                    Style::default().fg(Color::Green).bg(Color::Black),
+                ),
+                InferenceKind::Cloud => (
+                    "OFF (siGit Code Cloud)",
+                    Style::default().fg(Color::Magenta).bg(Color::Black),
+                ),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "Local inference: ",
+                    Style::default()
+                        .fg(Color::White)
+                        .bg(Color::Black)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(state_word, state_style.add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "    toggle with /local on|off",
+                    Style::default().fg(Color::DarkGray).bg(Color::Black),
+                ),
+            ]));
+            lines.push(Line::from("").style(Style::default().bg(Color::Black)));
+        }
 
         let mut last_section: Option<ModelSource> = None;
         let mut last_kind: Option<InferenceKind> = None;
@@ -1565,7 +1566,7 @@ mod tui {
     /// Switch to `tab`, refreshing the data it shows. Entering History rescans
     /// the sessions dir; entering Cloud kicks off the async status fetch;
     /// entering Repo fetches the issue/PR lists on first visit.
-    fn switch_tab(app: &mut App, tab: Tab, engine: &Arc<ChatEngine>) {
+    fn switch_tab(app: &mut App, tab: Tab, engine: &Arc<OnDeviceEngine>) {
         app.active_tab = tab;
         match tab {
             Tab::Session => {}
@@ -1587,7 +1588,7 @@ mod tui {
     /// Account status and engine info are async (the account check may hit the
     /// network), so the tab shows "fetching…" until the oneshot resolves in
     /// the event loop.
-    fn refresh_cloud(app: &mut App, engine: &Arc<ChatEngine>) {
+    fn refresh_cloud(app: &mut App, engine: &Arc<OnDeviceEngine>) {
         let (tx, rx) = oneshot::channel();
         app.cloud_rx = Some(rx);
         app.cloud_lines = None;
@@ -1607,26 +1608,30 @@ mod tui {
                 "Inference:        {}",
                 if is_remote {
                     "remote (siGit Code Cloud / hosted endpoint)"
-                } else {
+                } else if on_device::AVAILABLE {
                     "on-device"
+                } else {
+                    "not signed in"
                 }
             ));
             lines.push(format!("Model:            {model_name}"));
-            lines.push(format!(
-                "Engine:           status: {:?}  model: {}  memory: {}  history: {} turns",
-                info.status,
-                info.model_name.as_deref().unwrap_or("(none)"),
-                info.approx_memory.as_deref().unwrap_or("unknown"),
-                info.history_length,
-            ));
-            lines.push(format!(
-                "Local inference:  {}",
-                if crate::settings::local_inference_enabled() {
-                    "on"
-                } else {
-                    "off"
-                }
-            ));
+            if on_device::AVAILABLE {
+                lines.push(format!(
+                    "Engine:           status: {:?}  model: {}  memory: {}  history: {} turns",
+                    info.status,
+                    info.model_name.as_deref().unwrap_or("(none)"),
+                    info.approx_memory.as_deref().unwrap_or("unknown"),
+                    info.history_length,
+                ));
+                lines.push(format!(
+                    "Local inference:  {}",
+                    if crate::settings::local_inference_enabled() {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                ));
+            }
             let config_dir = std::env::var("SIGIT_CONFIG_DIR").unwrap_or_else(|_| {
                 let home = std::env::var("HOME").unwrap_or_else(|_| "~".to_string());
                 format!("{home}/.config/sigit")
@@ -1723,7 +1728,7 @@ mod tui {
     /// Keys on the History and Cloud tabs (the Session tab keeps `handle_key`).
     /// Tab/Esc navigation is handled earlier in the event loop; this gets the
     /// rest.
-    async fn handle_tab_key(app: &mut App, key: KeyEvent, engine: &Arc<ChatEngine>) {
+    async fn handle_tab_key(app: &mut App, key: KeyEvent, engine: &Arc<OnDeviceEngine>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('d')) {
             app.quit = true;
@@ -1833,7 +1838,7 @@ mod tui {
                 }
             }
             Tab::Cloud => match key.code {
-                KeyCode::Char('l') => {
+                KeyCode::Char('l') if on_device::AVAILABLE => {
                     let enabled = !crate::settings::local_inference_enabled();
                     match crate::settings::set_local_inference(enabled) {
                         Ok(()) => refresh_cloud(app, engine),
@@ -2089,12 +2094,14 @@ mod tui {
                 }
             }
         }
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "  Note: toggling Local Inference takes effect for the next model \
+        if on_device::AVAILABLE {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "  Note: toggling Local Inference takes effect for the next model \
              selection (/models); the running backend is not swapped.",
-            Style::default().fg(Color::DarkGray),
-        )));
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
 
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
     }
@@ -2179,6 +2186,7 @@ mod tui {
         ];
         let mut candidates: Vec<(String, String)> = BUILT_INS
             .iter()
+            .filter(|(name, _)| !on_device::hides_command(name))
             .map(|(name, description)| (name.to_string(), description.to_string()))
             .collect();
         let extra = crate::commands::discover_commands()
@@ -2315,7 +2323,7 @@ mod tui {
     }
 
     fn render_title(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-        let model_label = format!(" siGit — {} ", app.current_model_name);
+        let model_label = format!(" siGit Code — {} ", app.current_model_name);
         let tool_label = if app.tool_calling {
             " [tools on] "
         } else {
@@ -2432,7 +2440,7 @@ mod tui {
     fn render_loading_title(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         const SPINNER: &[&str] = &["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
         let spin = SPINNER[(app.load_tick as usize / 3) % SPINNER.len()];
-        let label = format!(" siGit {} loading {}… ", spin, app.load_model_name);
+        let label = format!(" siGit Code {} loading {}… ", spin, app.load_model_name);
         let line = Line::from(Span::styled(
             label,
             Style::default()
@@ -2702,7 +2710,7 @@ mod tui {
                 }
 
                 let prefix = Span::styled(
-                    "siGit > ".to_string(),
+                    "siGit Code > ".to_string(),
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
@@ -2717,7 +2725,7 @@ mod tui {
                         lines.push(Line::from(spans));
                         first = false;
                     } else {
-                        let mut spans = vec![Span::raw("         ".to_string())];
+                        let mut spans = vec![Span::raw("              ".to_string())];
                         spans.extend(rich_text_spans(text_line, body_style, bold_style));
                         lines.push(Line::from(spans));
                     }
@@ -2850,6 +2858,11 @@ mod tui {
                     (" ←/→ i/p ", " section  "),
                     (" ↑/↓ ", " select  "),
                     (" Enter ", " open  "),
+                    (" r ", " refresh  "),
+                    (" Tab ", " next tab  "),
+                    (" Esc ", " session"),
+                ],
+                _ if !on_device::AVAILABLE => &[
                     (" r ", " refresh  "),
                     (" Tab ", " next tab  "),
                     (" Esc ", " session"),
@@ -3048,7 +3061,7 @@ mod tui {
     fn start_local_model_load<B: ratatui::backend::Backend>(
         app: &mut App,
         model: ModelPickerItem,
-        engine: Arc<ChatEngine>,
+        engine: Arc<OnDeviceEngine>,
         terminal: &mut ratatui::Terminal<B>,
     ) {
         if model.cache_health == ModelCacheHealth::Incomplete {
@@ -3089,11 +3102,6 @@ mod tui {
             None
         };
 
-        let sampling = SamplingConfig {
-            max_tokens: Some(model.max_tokens),
-            ..SamplingConfig::default()
-        };
-
         // own thread + runtime so block_in_place doesn't starve the TUI loop.
         // Fold in the launch directory and its project instruction files
         // (AGENTS.md / CLAUDE.md) so the on-device model gets the same always-on
@@ -3106,15 +3114,15 @@ mod tui {
             let rt = tokio::runtime::Runtime::new().expect("failed to create model-loader runtime");
             let update = rt.block_on(async move {
                 match engine_handle
-                    .load_gguf_model(
+                    .load(
                         model.config.clone(),
-                        Some(system_prompt.to_string()),
-                        Some(sampling),
+                        system_prompt.to_string(),
+                        model.max_tokens,
                     )
                     .await
                 {
                     Ok(_) => ModelLoadUpdate::Loaded(model.display_name.clone()),
-                    Err(err) => ModelLoadUpdate::Error(err.to_string()),
+                    Err(err) => ModelLoadUpdate::Error(err),
                 }
             });
             // capacity-1 channel, receiver alive while switching
@@ -3124,17 +3132,50 @@ mod tui {
         app.pending_tool_calling = Some(tool_calling);
     }
 
+    /// Route the conversation to a siGit Code Cloud tier. `false` when nobody
+    /// is signed in.
+    async fn connect_cloud_tier(app: &mut App, tier: &str) -> bool {
+        let Some(provider) = crate::provider::cloud_tier_provider(tier) else {
+            return false;
+        };
+        let system_prompt = crate::with_launch_context(&crate::system_prompt_for_model(true));
+        let backend: Arc<dyn InferenceBackend> = Arc::new(
+            OpenAiBackend::new(
+                provider.base_url,
+                provider.api_key,
+                provider.model,
+                Some(system_prompt),
+            )
+            .with_session_token(provider.session_token),
+        );
+        // A cloud-only build may be holding a resumed session with nowhere to
+        // send it yet. A full build starts the new backend fresh, as before.
+        if !on_device::AVAILABLE && !app.backend.is_remote() {
+            let carried = crate::backend::carryover_history(app.backend.history_snapshot().await);
+            crate::backend::adopt_carryover(backend.as_ref(), carried).await;
+        }
+        app.backend = backend;
+        app.current_model_name = provider.display_name;
+        app.tool_calling = true;
+        // Selecting a cloud tier puts us in cloud mode.
+        let _ = crate::settings::set_local_inference(false);
+        true
+    }
+
     // ── Slash command execution ───────────────────────────────────────────────
 
     async fn exec_slash<B: ratatui::backend::Backend>(
         app: &mut App,
         cmd: SlashCommand,
-        engine: Arc<ChatEngine>,
+        engine: Arc<OnDeviceEngine>,
         terminal: &mut ratatui::Terminal<B>,
     ) {
         match cmd {
+            SlashCommand::Local(_) | SlashCommand::Load if !on_device::AVAILABLE => {
+                app.messages.push(ChatMessage::system(on_device::NOT_BUILT));
+            }
             SlashCommand::Help => {
-                app.messages.push(ChatMessage::system(
+                app.messages.push(ChatMessage::system(on_device::help_text(
                     "/help          — show this message\n\
                      /models        — open the model picker\n\
                      /models N      — switch to model N\n\
@@ -3159,7 +3200,7 @@ mod tui {
                      /clear         — wipe conversation history\n\
                      /status        — show engine status\n\
                      /exit          — quit chat",
-                ));
+                )));
             }
             SlashCommand::Clear => {
                 let cleared = engine.clear_history().await;
@@ -3253,6 +3294,17 @@ mod tui {
                         "Tool calls collapsed — /tools on to expand them."
                     }));
             }
+            SlashCommand::Status if !on_device::AVAILABLE => {
+                let inference = if app.backend.is_remote() {
+                    "remote"
+                } else {
+                    "not signed in"
+                };
+                app.messages.push(ChatMessage::system(format!(
+                    "model: {}  inference: {inference}",
+                    app.current_model_name,
+                )));
+            }
             SlashCommand::Status => {
                 let info = engine.as_ref().info().await;
                 let model = info.model_name.as_deref().unwrap_or("(none)");
@@ -3295,36 +3347,17 @@ mod tui {
                             // ── siGit Code Cloud tier: no local load; sign-in gated ──
                             if let Some(tier) = model.cloud_tier.clone() {
                                 app.close_model_picker();
-                                match crate::provider::cloud_tier_provider(&tier) {
-                                    Some(provider) => {
-                                        let system_prompt = crate::with_launch_context(
-                                            &crate::system_prompt_for_model(true),
-                                        );
-                                        app.backend = Arc::new(
-                                            OpenAiBackend::new(
-                                                provider.base_url,
-                                                provider.api_key,
-                                                provider.model,
-                                                Some(system_prompt),
-                                            )
-                                            .with_session_token(provider.session_token),
-                                        );
-                                        app.current_model_name = provider.display_name.clone();
-                                        app.tool_calling = true;
-                                        // Selecting a cloud tier puts us in cloud mode.
-                                        let _ = crate::settings::set_local_inference(false);
-                                        app.messages.push(ChatMessage::system(format!(
-                                            "Switched to {}.",
-                                            provider.display_name
-                                        )));
-                                    }
-                                    None => {
-                                        app.outcome = Status::Auth;
-                                        app.messages.push(ChatMessage::system(
-                                            "siGit Code Cloud needs an account. Use \
-                                             `/login <email> <password>`, or create one at sigit.si.",
-                                        ));
-                                    }
+                                if connect_cloud_tier(app, &tier).await {
+                                    app.messages.push(ChatMessage::system(format!(
+                                        "Switched to {}.",
+                                        app.current_model_name
+                                    )));
+                                } else {
+                                    app.outcome = Status::Auth;
+                                    app.messages.push(ChatMessage::system(
+                                        "siGit Code Cloud needs an account. Use \
+                                         `/login <email> <password>`, or create one at sigit.si.",
+                                    ));
                                 }
                                 return;
                             }
@@ -3773,7 +3806,7 @@ mod tui {
     /// from a dedicated OS thread; we poll it non-blocking each tick.
     pub async fn run_with<B: ratatui::backend::Backend>(
         terminal: &mut ratatui::Terminal<B>,
-        engine: Arc<ChatEngine>,
+        engine: Arc<OnDeviceEngine>,
         backend: Arc<dyn InferenceBackend>,
         load_rx: std_mpsc::Receiver<Result<(), String>>,
         load_model_name: String,
@@ -3797,7 +3830,7 @@ mod tui {
 
     async fn event_loop<B: ratatui::backend::Backend>(
         terminal: &mut ratatui::Terminal<B>,
-        engine: Arc<ChatEngine>,
+        engine: Arc<OnDeviceEngine>,
         backend: Arc<dyn InferenceBackend>,
         load_rx: std_mpsc::Receiver<Result<(), String>>,
         load_model_name: String,
@@ -4278,12 +4311,25 @@ mod tui {
                                 None => {}
                             }
 
+                            // A cloud-only build started signed out picks up a
+                            // later `/login` here.
+                            if !on_device::AVAILABLE && !app.backend.is_remote() {
+                                let tier = crate::provider::DEFAULT_CLOUD_TIER;
+                                if !connect_cloud_tier(&mut app, tier).await {
+                                    app.messages.push(ChatMessage::user(&text));
+                                    app.messages.push(ChatMessage::system(
+                                        "Not signed in. Run /login to use siGit Code Cloud.",
+                                    ));
+                                    continue;
+                                }
+                            }
+
                             // On-device inference needs a model in memory, and we
                             // never load one implicitly: the user loads it with
                             // /load (or /models). Refuse rather than erroring out
                             // deep in the backend.
                             if !app.backend.is_remote()
-                                && engine.info().await.status == onde::inference::EngineStatus::Unloaded
+                                && engine.status().await == EngineStatus::Unloaded
                             {
                                 app.messages.push(ChatMessage::user(&text));
                                 app.messages.push(ChatMessage::system(

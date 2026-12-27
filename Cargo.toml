@@ -3,11 +3,11 @@ resolver = "3"
 members = ["crates/cli", "crates/sigit-*"]
 
 [workspace.package]
-version = "1.7.12"
+version = "1.7.13"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/getsigit/sigit"
-homepage = "https://sigit.si/code"
+homepage = "https://sigitcode.com/"
 documentation = "https://github.com/getsigit/sigit"
 authors = ["Seto Elkahfi <seto@sigit.si>", "paydii <193906237+paydii@users.noreply.github.com>", "keypair34 <216233964+keypair34@users.noreply.github.com>"]
 

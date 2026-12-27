@@ -17,6 +17,12 @@ authors.workspace = true
 # spawns the stub goes with it, or the packaged crate's tests wouldn't compile.
 exclude = ["src/bin/", "tests/mcp_stdio.rs"]
 
+[features]
+default = ["on-device"]
+# Run models in this process. Without it (`--no-default-features`) the binary is
+# smaller, builds faster and talks to siGit Code Cloud or your own endpoint only.
+on-device = ["dep:onde"]
+
 [[bin]]
 name = "sigit"
 path = "src/main.rs"
@@ -25,7 +31,7 @@ path = "src/main.rs"
 sigit-agent.workspace = true
 agent-client-protocol.workspace = true
 ed-mcp.workspace = true
-onde.workspace = true
+onde = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-util.workspace = true
 futures.workspace = true

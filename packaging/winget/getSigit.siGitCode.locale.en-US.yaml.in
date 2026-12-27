@@ -6,7 +6,7 @@ Publisher: getSigit
 PublisherUrl: https://sigit.si/
 PublisherSupportUrl: https://github.com/@REPO@/issues
 PackageName: siGit Code
-PackageUrl: https://sigit.si/code
+PackageUrl: https://sigitcode.com/
 License: Apache-2.0
 LicenseUrl: https://github.com/@REPO@/blob/main/LICENSE
 Copyright: Copyright 2026 Seto Elkahfi, trading as siGit Code & Deploy

@@ -153,6 +153,9 @@ pub(crate) fn account_check(state: &SessionState) -> Check {
 }
 
 pub(crate) fn models_check(items: &[ModelPickerItem]) -> Check {
+    if !crate::on_device::AVAILABLE {
+        return Check::Ok("siGit Code Cloud".into());
+    }
     let ready = items
         .iter()
         .filter(|item| item.cloud_tier.is_none() && item.cache_health == ModelCacheHealth::Complete)
@@ -231,6 +234,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "on-device")]
     #[test]
     fn no_models_is_a_note_not_a_warning() {
         assert!(matches!(models_check(&[]), Check::Note(_)));

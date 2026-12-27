@@ -362,6 +362,10 @@ pub async fn run(config: HeadlessConfig) -> i32 {
             Some(tier) => format!(
                 "--model {tier} needs a siGit Code Cloud session. Sign in with `sigit login`."
             ),
+            None if !crate::on_device::AVAILABLE => "headless mode needs siGit Code Cloud or your \
+                     own endpoint. Sign in with `sigit login`, set OPENAI_BASE_URL and \
+                     OPENAI_API_KEY, or configure providers.toml."
+                .to_string(),
             None => "headless mode needs a remote inference provider — running on-device would \
                      require loading (and possibly downloading) a local model, which headless \
                      mode never does implicitly. Set OPENAI_BASE_URL and OPENAI_API_KEY (or \

@@ -16,6 +16,9 @@ const APP_GROUP_IDENTIFIER: &str = "group.com.ondeinference.apps";
 /// point `HF_HOME` / `HF_HUB_CACHE` at the shared container. no-ops if
 /// the user already set them.
 pub fn setup_shared_model_cache() {
+    if !crate::on_device::AVAILABLE {
+        return;
+    }
     if let Some(shared_dir) = resolve_shared_container() {
         let models_home = shared_dir.join("models");
         let model_hub = models_home.join("hub");
@@ -343,6 +346,9 @@ fn default_hf_cache_root() -> Option<PathBuf> {
 }
 
 pub fn load_selected_model() -> Option<SelectedModel> {
+    if !crate::on_device::AVAILABLE {
+        return None;
+    }
     load_selected_model_from(&selected_model_file_path()?)
 }
 
@@ -369,6 +375,9 @@ fn load_selected_model_from(path: &Path) -> Option<SelectedModel> {
 
 #[allow(dead_code)]
 pub fn load_selected_model_name() -> Option<String> {
+    if !crate::on_device::AVAILABLE {
+        return None;
+    }
     let selected = load_selected_model()?;
     discover_local_models()
         .into_iter()
@@ -379,6 +388,9 @@ pub fn load_selected_model_name() -> Option<String> {
 /// pick a model for startup: saved selection > first local model > none.
 /// if we fall back to a local model, persist it so ACP and TUI agree next time.
 pub fn startup_model_selection() -> Option<StartupModelSelection> {
+    if !crate::on_device::AVAILABLE {
+        return None;
+    }
     startup_model_selection_in(&ModelRoots::from_env())
 }
 
