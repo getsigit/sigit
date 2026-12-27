@@ -726,6 +726,7 @@ fn a_call_denied_for_the_session_is_not_asked_about_again() {
 /// A client that renders boolean config options gets the Inference switch as
 /// a toggle, and can flip it with a boolean value; any other client keeps the
 /// two-value select (issue #198).
+#[cfg(feature = "on-device")]
 #[test]
 fn the_inference_switch_is_a_toggle_for_clients_that_render_one() {
     let inference_option = |options: &Value| -> Value {
@@ -791,6 +792,7 @@ fn the_inference_switch_is_a_toggle_for_clients_that_render_one() {
     }
 }
 
+#[cfg(feature = "on-device")]
 #[test]
 fn successful_config_option_changes_are_rendered_as_system_status_cards() {
     let endpoint = start_fake_endpoint(vec![]);

@@ -18,6 +18,18 @@ cargo install sigit
 | Debian/Ubuntu | download the `.deb` from [releases](https://github.com/getsigit/sigit/releases), then `sudo dpkg -i sigit_*.deb` |
 | Fedora/RHEL | download the `.rpm` from [releases](https://github.com/getsigit/sigit/releases), then `sudo rpm -i sigit-*.rpm` |
 
+## Cloud-only build
+
+If you only use siGit Code Cloud or your own OpenAI-compatible endpoint, you can build without the
+on-device engine. The build is faster and the binary smaller, and there is nothing to download on
+first run.
+
+```sh
+cargo install sigit --no-default-features
+```
+
+The released packages above all include on-device inference.
+
 See [distribution](distribution.md) for how each channel is fed, and for the desktop and mobile
 apps, which are a separate product.
 

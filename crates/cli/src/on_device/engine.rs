@@ -1,8 +1,4 @@
-//! Inference that runs inside this process.
-//!
-//! This is the only module that names the `onde` crate. The rest of siGit Code
-//! deals in [`OnDeviceEngine`], [`LocalBackend`], [`ModelConfig`] and the model
-//! catalogue functions here.
+//! The real engine, on the `onde` crate. Built with the `on-device` feature.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,30 +16,9 @@ use crate::backend::{
     truncate_transcript_middle,
 };
 use crate::models::ModelConfig;
+use crate::on_device::{EngineInfo, EngineStatus};
 
 // ── Engine ───────────────────────────────────────────────────────────────────
-
-/// Lifecycle state of the engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EngineStatus {
-    Unloaded,
-    Loading,
-    Ready,
-    Generating,
-    Error,
-}
-
-impl std::fmt::Display for EngineStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Unloaded => "unloaded",
-            Self::Loading => "loading",
-            Self::Ready => "ready",
-            Self::Generating => "generating",
-            Self::Error => "error",
-        })
-    }
-}
 
 impl From<onde::inference::EngineStatus> for EngineStatus {
     fn from(status: onde::inference::EngineStatus) -> Self {
@@ -56,14 +31,6 @@ impl From<onde::inference::EngineStatus> for EngineStatus {
             Onde::Error => Self::Error,
         }
     }
-}
-
-/// A point-in-time snapshot of the engine, for status output.
-pub(crate) struct EngineInfo {
-    pub(crate) status: EngineStatus,
-    pub(crate) model_name: Option<String>,
-    pub(crate) approx_memory: Option<String>,
-    pub(crate) history_length: u64,
 }
 
 /// One message of the engine's conversation, carried across a model reload.

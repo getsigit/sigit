@@ -1195,7 +1195,11 @@ mod tui {
                     Check::Pending => {}
                 }
             }
-            if self.backend.is_remote() {
+            if !on_device::AVAILABLE && !self.backend.is_remote() {
+                self.messages.push(ChatMessage::system(
+                    "Not signed in. Run /login to use siGit Code Cloud.",
+                ));
+            } else if self.backend.is_remote() {
                 self.messages.push(ChatMessage::system(format!(
                     "Current model: {}",
                     self.current_model_name
@@ -1299,31 +1303,34 @@ mod tui {
         let mut lines = Vec::new();
 
         // State banner: which mode is active, and how to flip it.
-        let (state_word, state_style) = match active_kind {
-            InferenceKind::Local => (
-                "ON  (on-device)",
-                Style::default().fg(Color::Green).bg(Color::Black),
-            ),
-            InferenceKind::Cloud => (
-                "OFF (siGit Code Cloud)",
-                Style::default().fg(Color::Magenta).bg(Color::Black),
-            ),
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                "Local inference: ",
-                Style::default()
-                    .fg(Color::White)
-                    .bg(Color::Black)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(state_word, state_style.add_modifier(Modifier::BOLD)),
-            Span::styled(
-                "    toggle with /local on|off",
-                Style::default().fg(Color::DarkGray).bg(Color::Black),
-            ),
-        ]));
-        lines.push(Line::from("").style(Style::default().bg(Color::Black)));
+        // A cloud-only build has one mode, so no banner.
+        if on_device::AVAILABLE {
+            let (state_word, state_style) = match active_kind {
+                InferenceKind::Local => (
+                    "ON  (on-device)",
+                    Style::default().fg(Color::Green).bg(Color::Black),
+                ),
+                InferenceKind::Cloud => (
+                    "OFF (siGit Code Cloud)",
+                    Style::default().fg(Color::Magenta).bg(Color::Black),
+                ),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "Local inference: ",
+                    Style::default()
+                        .fg(Color::White)
+                        .bg(Color::Black)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(state_word, state_style.add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "    toggle with /local on|off",
+                    Style::default().fg(Color::DarkGray).bg(Color::Black),
+                ),
+            ]));
+            lines.push(Line::from("").style(Style::default().bg(Color::Black)));
+        }
 
         let mut last_section: Option<ModelSource> = None;
         let mut last_kind: Option<InferenceKind> = None;
@@ -1601,26 +1608,30 @@ mod tui {
                 "Inference:        {}",
                 if is_remote {
                     "remote (siGit Code Cloud / hosted endpoint)"
-                } else {
+                } else if on_device::AVAILABLE {
                     "on-device"
+                } else {
+                    "not signed in"
                 }
             ));
             lines.push(format!("Model:            {model_name}"));
-            lines.push(format!(
-                "Engine:           status: {:?}  model: {}  memory: {}  history: {} turns",
-                info.status,
-                info.model_name.as_deref().unwrap_or("(none)"),
-                info.approx_memory.as_deref().unwrap_or("unknown"),
-                info.history_length,
-            ));
-            lines.push(format!(
-                "Local inference:  {}",
-                if crate::settings::local_inference_enabled() {
-                    "on"
-                } else {
-                    "off"
-                }
-            ));
+            if on_device::AVAILABLE {
+                lines.push(format!(
+                    "Engine:           status: {:?}  model: {}  memory: {}  history: {} turns",
+                    info.status,
+                    info.model_name.as_deref().unwrap_or("(none)"),
+                    info.approx_memory.as_deref().unwrap_or("unknown"),
+                    info.history_length,
+                ));
+                lines.push(format!(
+                    "Local inference:  {}",
+                    if crate::settings::local_inference_enabled() {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                ));
+            }
             let config_dir = std::env::var("SIGIT_CONFIG_DIR").unwrap_or_else(|_| {
                 let home = std::env::var("HOME").unwrap_or_else(|_| "~".to_string());
                 format!("{home}/.config/sigit")
@@ -1827,7 +1838,7 @@ mod tui {
                 }
             }
             Tab::Cloud => match key.code {
-                KeyCode::Char('l') => {
+                KeyCode::Char('l') if on_device::AVAILABLE => {
                     let enabled = !crate::settings::local_inference_enabled();
                     match crate::settings::set_local_inference(enabled) {
                         Ok(()) => refresh_cloud(app, engine),
@@ -2083,12 +2094,14 @@ mod tui {
                 }
             }
         }
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "  Note: toggling Local Inference takes effect for the next model \
+        if on_device::AVAILABLE {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "  Note: toggling Local Inference takes effect for the next model \
              selection (/models); the running backend is not swapped.",
-            Style::default().fg(Color::DarkGray),
-        )));
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
 
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
     }
@@ -2173,6 +2186,7 @@ mod tui {
         ];
         let mut candidates: Vec<(String, String)> = BUILT_INS
             .iter()
+            .filter(|(name, _)| !on_device::hides_command(name))
             .map(|(name, description)| (name.to_string(), description.to_string()))
             .collect();
         let extra = crate::commands::discover_commands()
@@ -2848,6 +2862,11 @@ mod tui {
                     (" Tab ", " next tab  "),
                     (" Esc ", " session"),
                 ],
+                _ if !on_device::AVAILABLE => &[
+                    (" r ", " refresh  "),
+                    (" Tab ", " next tab  "),
+                    (" Esc ", " session"),
+                ],
                 _ => &[
                     (" l ", " toggle local inference  "),
                     (" r ", " refresh  "),
@@ -3113,6 +3132,36 @@ mod tui {
         app.pending_tool_calling = Some(tool_calling);
     }
 
+    /// Route the conversation to a siGit Code Cloud tier. `false` when nobody
+    /// is signed in.
+    async fn connect_cloud_tier(app: &mut App, tier: &str) -> bool {
+        let Some(provider) = crate::provider::cloud_tier_provider(tier) else {
+            return false;
+        };
+        let system_prompt = crate::with_launch_context(&crate::system_prompt_for_model(true));
+        let backend: Arc<dyn InferenceBackend> = Arc::new(
+            OpenAiBackend::new(
+                provider.base_url,
+                provider.api_key,
+                provider.model,
+                Some(system_prompt),
+            )
+            .with_session_token(provider.session_token),
+        );
+        // A cloud-only build may be holding a resumed session with nowhere to
+        // send it yet. A full build starts the new backend fresh, as before.
+        if !on_device::AVAILABLE && !app.backend.is_remote() {
+            let carried = crate::backend::carryover_history(app.backend.history_snapshot().await);
+            crate::backend::adopt_carryover(backend.as_ref(), carried).await;
+        }
+        app.backend = backend;
+        app.current_model_name = provider.display_name;
+        app.tool_calling = true;
+        // Selecting a cloud tier puts us in cloud mode.
+        let _ = crate::settings::set_local_inference(false);
+        true
+    }
+
     // ── Slash command execution ───────────────────────────────────────────────
 
     async fn exec_slash<B: ratatui::backend::Backend>(
@@ -3122,8 +3171,11 @@ mod tui {
         terminal: &mut ratatui::Terminal<B>,
     ) {
         match cmd {
+            SlashCommand::Local(_) | SlashCommand::Load if !on_device::AVAILABLE => {
+                app.messages.push(ChatMessage::system(on_device::NOT_BUILT));
+            }
             SlashCommand::Help => {
-                app.messages.push(ChatMessage::system(
+                app.messages.push(ChatMessage::system(on_device::help_text(
                     "/help          — show this message\n\
                      /models        — open the model picker\n\
                      /models N      — switch to model N\n\
@@ -3148,7 +3200,7 @@ mod tui {
                      /clear         — wipe conversation history\n\
                      /status        — show engine status\n\
                      /exit          — quit chat",
-                ));
+                )));
             }
             SlashCommand::Clear => {
                 let cleared = engine.clear_history().await;
@@ -3242,6 +3294,17 @@ mod tui {
                         "Tool calls collapsed — /tools on to expand them."
                     }));
             }
+            SlashCommand::Status if !on_device::AVAILABLE => {
+                let inference = if app.backend.is_remote() {
+                    "remote"
+                } else {
+                    "not signed in"
+                };
+                app.messages.push(ChatMessage::system(format!(
+                    "model: {}  inference: {inference}",
+                    app.current_model_name,
+                )));
+            }
             SlashCommand::Status => {
                 let info = engine.as_ref().info().await;
                 let model = info.model_name.as_deref().unwrap_or("(none)");
@@ -3284,36 +3347,17 @@ mod tui {
                             // ── siGit Code Cloud tier: no local load; sign-in gated ──
                             if let Some(tier) = model.cloud_tier.clone() {
                                 app.close_model_picker();
-                                match crate::provider::cloud_tier_provider(&tier) {
-                                    Some(provider) => {
-                                        let system_prompt = crate::with_launch_context(
-                                            &crate::system_prompt_for_model(true),
-                                        );
-                                        app.backend = Arc::new(
-                                            OpenAiBackend::new(
-                                                provider.base_url,
-                                                provider.api_key,
-                                                provider.model,
-                                                Some(system_prompt),
-                                            )
-                                            .with_session_token(provider.session_token),
-                                        );
-                                        app.current_model_name = provider.display_name.clone();
-                                        app.tool_calling = true;
-                                        // Selecting a cloud tier puts us in cloud mode.
-                                        let _ = crate::settings::set_local_inference(false);
-                                        app.messages.push(ChatMessage::system(format!(
-                                            "Switched to {}.",
-                                            provider.display_name
-                                        )));
-                                    }
-                                    None => {
-                                        app.outcome = Status::Auth;
-                                        app.messages.push(ChatMessage::system(
-                                            "siGit Code Cloud needs an account. Use \
-                                             `/login <email> <password>`, or create one at sigit.si.",
-                                        ));
-                                    }
+                                if connect_cloud_tier(app, &tier).await {
+                                    app.messages.push(ChatMessage::system(format!(
+                                        "Switched to {}.",
+                                        app.current_model_name
+                                    )));
+                                } else {
+                                    app.outcome = Status::Auth;
+                                    app.messages.push(ChatMessage::system(
+                                        "siGit Code Cloud needs an account. Use \
+                                         `/login <email> <password>`, or create one at sigit.si.",
+                                    ));
                                 }
                                 return;
                             }
@@ -4265,6 +4309,19 @@ mod tui {
                                     continue;
                                 }
                                 None => {}
+                            }
+
+                            // A cloud-only build started signed out picks up a
+                            // later `/login` here.
+                            if !on_device::AVAILABLE && !app.backend.is_remote() {
+                                let tier = crate::provider::DEFAULT_CLOUD_TIER;
+                                if !connect_cloud_tier(&mut app, tier).await {
+                                    app.messages.push(ChatMessage::user(&text));
+                                    app.messages.push(ChatMessage::system(
+                                        "Not signed in. Run /login to use siGit Code Cloud.",
+                                    ));
+                                    continue;
+                                }
                             }
 
                             // On-device inference needs a model in memory, and we

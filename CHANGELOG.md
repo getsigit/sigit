@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A cloud-only build.** `cargo build --no-default-features` leaves out the
+  on-device engine. It uses siGit Code Cloud or your own OpenAI-compatible
+  endpoint, and has no `/load`, `/local` or Inference switch. The released
+  binaries are unchanged.
+
 ## 1.7.12
 
 A small fix to the command line.
