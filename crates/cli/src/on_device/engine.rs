@@ -273,7 +273,7 @@ impl InferenceBackend for LocalBackend {
                 .chat
                 .stream_message(text)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(reply_error)?;
             return drain_onde_stream(rx, sink).await;
         }
 
@@ -283,7 +283,7 @@ impl InferenceBackend for LocalBackend {
             .chat
             .send_message_with_tools(text, &onde_tools)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(reply_error)?;
         Ok(onde_result_to_turn(result))
     }
 
@@ -313,7 +313,7 @@ impl InferenceBackend for LocalBackend {
                 .chat
                 .stream_tool_results(onde_results, None)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(reply_error)?;
             return drain_onde_stream(rx, sink).await;
         }
 
@@ -323,7 +323,7 @@ impl InferenceBackend for LocalBackend {
             .chat
             .send_tool_results(onde_results, onde_tools.as_deref())
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(reply_error)?;
         Ok(onde_result_to_turn(result))
     }
 
@@ -404,7 +404,7 @@ impl InferenceBackend for LocalBackend {
             .chat
             .send_message(format!("{transcript}\n\n{SUMMARIZE_PROMPT}"))
             .await
-            .map_err(|error| error.to_string());
+            .map_err(reply_error);
 
         let rebuild: Vec<ChatMessage> = match result {
             Ok(result) => {
@@ -525,6 +525,24 @@ fn chat_messages_transcript(history: &[ChatMessage]) -> String {
         .join("\n\n")
 }
 
+/// Turn a failed reply into the message the user sees.
+///
+/// The sampler's own wording for a model whose logits are not numbers names an
+/// index and a probability, which gives the user nothing to act on (#5).
+fn reply_error(error: impl std::fmt::Display) -> BackendError {
+    let error = error.to_string();
+    // The CPU sampler and the Metal top-k path each word it their own way.
+    let invalid_logits =
+        error.contains("NaN/Inf logits") || error.contains("top-k softmax normalizer");
+    if !invalid_logits {
+        return error;
+    }
+    log::error!("on-device model produced invalid output: {error}");
+    "The on-device model produced invalid output, so there is no reply. This can \
+     happen when the GPU runs out of memory. Pick a smaller model with /models."
+        .to_string()
+}
+
 /// Drain an onde streaming receiver, forwarding each token to `sink` and
 /// assembling the full text. onde reports stream failures as a final chunk whose
 /// `finish_reason` is `"error: …"`; surface those as a backend error.
@@ -549,7 +567,7 @@ async fn drain_onde_stream(
             if let Some(reason) = chunk.finish_reason.as_deref()
                 && let Some(message) = reason.strip_prefix("error: ")
             {
-                return Err(message.to_string());
+                return Err(reply_error(message));
             }
             finish = FinishReason::from_wire(chunk.finish_reason.as_deref());
             break;
@@ -622,6 +640,28 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("not ready"), "{error}");
         assert_eq!(backend.history_snapshot().await, restored);
+    }
+
+    #[test]
+    fn reply_error_replaces_the_sampler_message_for_invalid_logits() {
+        let message = reply_error(
+            "inference error: Invalid sampling probability at index 0: NaN. \
+             The model likely produced NaN/Inf logits.",
+        );
+        assert!(message.contains("/models"), "{message}");
+        assert!(!message.contains("probability"), "{message}");
+    }
+
+    #[test]
+    fn reply_error_replaces_the_metal_sampler_message() {
+        let message = reply_error("inference error: invalid Metal top-k softmax normalizer");
+        assert!(message.contains("/models"), "{message}");
+        assert!(!message.contains("softmax"), "{message}");
+    }
+
+    #[test]
+    fn reply_error_keeps_every_other_message() {
+        assert_eq!(reply_error("no model loaded"), "no model loaded");
     }
 
     #[test]
