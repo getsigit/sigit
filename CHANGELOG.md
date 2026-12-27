@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.7.13
+
+A clearer error when an on-device model fails, and an optional build without the
+on-device engine.
 
 ### Added
 
@@ -8,6 +11,12 @@
   on-device engine. It uses siGit Code Cloud or your own OpenAI-compatible
   endpoint, and has no `/load`, `/local` or Inference switch. The released
   binaries are unchanged.
+
+### Changed
+
+- **The agent calls itself siGit Code.** The system prompt and the terminal
+  labels used to say siGit. The browser sign-in page shows the new siGit Code
+  mark.
 
 ### Fixed
 
