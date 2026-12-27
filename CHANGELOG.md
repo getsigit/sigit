@@ -9,6 +9,13 @@
   endpoint, and has no `/load`, `/local` or Inference switch. The released
   binaries are unchanged.
 
+### Fixed
+
+- **An on-device model that produces invalid output says what to do.** The
+  sampler's `Invalid sampling probability at index 0: NaN`, or `invalid Metal
+  top-k softmax normalizer`, is replaced by a message that names GPU memory as a
+  possible cause and suggests a smaller model. The original goes to the log.
+
 ## 1.7.12
 
 A small fix to the command line.
