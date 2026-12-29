@@ -878,7 +878,8 @@ fn session_context_message(cwd: &std::path::Path, additional_roots: &[PathBuf]) 
     message
 }
 
-fn agent_tools_as_specs() -> Vec<ToolSpec> {
+/// `on_device` shortens the skill list and leaves out large MCP servers.
+fn agent_tools_as_specs(on_device: bool) -> Vec<ToolSpec> {
     let mut specs: Vec<ToolSpec> = tools::all_tools()
         .into_iter()
         .map(|t| ToolSpec {
@@ -895,7 +896,7 @@ fn agent_tools_as_specs() -> Vec<ToolSpec> {
     if !discovered.is_empty() {
         specs.push(ToolSpec {
             name: skills::SKILL_TOOL_NAME.to_string(),
-            description: skills::skill_tool_description(&discovered),
+            description: skills::skill_tool_description(&discovered, on_device),
             parameters_schema: skills::skill_tool_schema().to_string(),
         });
     }
@@ -919,8 +920,13 @@ fn agent_tools_as_specs() -> Vec<ToolSpec> {
     // Exclude the raw web_search delegate when the native wrapper above is
     // already offered, so the model sees one clean option, not two names for
     // the same tool.
-    specs.extend(
+    let mcp_specs = if on_device {
+        mcp::on_device_tool_specs()
+    } else {
         mcp::tool_specs()
+    };
+    specs.extend(
+        mcp_specs
             .into_iter()
             .filter(|spec| !(web_search_offered && tools::is_web_search_delegate(&spec.name))),
     );
@@ -3628,7 +3634,7 @@ impl SiGitAgent {
         // send message → execute any tool calls → feed results back
         // repeat up to the tool-round cap, then force a text reply
 
-        let tools = agent_tools_as_specs();
+        let tools = agent_tools_as_specs(!backend.is_remote());
         let max_tool_rounds = headless::max_tool_rounds_from_env();
 
         let model_name = self.current_model.lock().unwrap().display_name.clone();

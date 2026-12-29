@@ -277,6 +277,28 @@ impl InferenceBackend for LocalBackend {
             return drain_onde_stream(rx, sink).await;
         }
 
+        // The size of the prompt decides whether a large model fits in GPU
+        // memory, so keep it in the log next to any failure (#5).
+        let history_bytes: usize = self
+            .engine
+            .chat
+            .history()
+            .await
+            .iter()
+            .map(|message| message.content.len())
+            .sum();
+        log::info!(
+            "on-device request: {} bytes of history, {} tools in {} bytes",
+            history_bytes + text.len(),
+            tools.len(),
+            tools
+                .iter()
+                .map(|tool| {
+                    tool.name.len() + tool.description.len() + tool.parameters_schema.len()
+                })
+                .sum::<usize>()
+        );
+
         let onde_tools = to_onde_tools(tools);
         let result = self
             .engine

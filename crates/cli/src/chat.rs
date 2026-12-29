@@ -3470,7 +3470,7 @@ mod tui {
     /// session-store id (ACP sessions use their protocol-assigned ids).
     const TUI_STORE_SESSION: &str = "tui";
 
-    fn build_tool_specs() -> Vec<ToolSpec> {
+    fn build_tool_specs(on_device: bool) -> Vec<ToolSpec> {
         let mut specs: Vec<ToolSpec> = crate::tools::all_tools()
             .into_iter()
             .map(|t| ToolSpec {
@@ -3487,7 +3487,7 @@ mod tui {
         if !discovered.is_empty() {
             specs.push(ToolSpec {
                 name: crate::skills::SKILL_TOOL_NAME.to_string(),
-                description: crate::skills::skill_tool_description(&discovered),
+                description: crate::skills::skill_tool_description(&discovered, on_device),
                 parameters_schema: crate::skills::skill_tool_schema().to_string(),
             });
         }
@@ -3510,7 +3510,12 @@ mod tui {
         // one). Exclude the raw web_search delegate when the native wrapper
         // above is already offered, so the model sees one clean option, not
         // two names for the same tool.
-        specs.extend(crate::mcp::tool_specs().into_iter().filter(|spec| {
+        let mcp_specs = if on_device {
+            crate::mcp::on_device_tool_specs()
+        } else {
+            crate::mcp::tool_specs()
+        };
+        specs.extend(mcp_specs.into_iter().filter(|spec| {
             !(web_search_offered && crate::tools::is_web_search_delegate(&spec.name))
         }));
 
@@ -3547,7 +3552,7 @@ mod tui {
         tools_enabled: bool,
     ) {
         let tools = if tools_enabled {
-            build_tool_specs()
+            build_tool_specs(!backend.is_remote())
         } else {
             vec![]
         };
