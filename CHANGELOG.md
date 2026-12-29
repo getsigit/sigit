@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Shorter prompts for on-device models.** Skill descriptions and MCP tools are
+  part of every prompt, and could fill it on their own. An on-device model now
+  gets skill names without descriptions when the list is long, and no tools from
+  an MCP server that is too large. `/mcp` marks those servers. Cloud models and
+  your own endpoint still get everything. A large model can still run out of GPU
+  memory on a long prompt.
+
 ## 1.7.13
 
 A clearer error when an on-device model fails, and an optional build without the

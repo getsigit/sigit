@@ -479,7 +479,7 @@ async fn run_prompt(
     config: &HeadlessConfig,
     denied: &HashSet<&str>,
 ) -> Result<(), backend::BackendError> {
-    let tools = crate::agent_tools_as_specs();
+    let tools = crate::agent_tools_as_specs(!backend.is_remote());
 
     // Token sink: assistant text streams through this while a turn runs; the
     // drain loop forwards the visible portion to stdout live. In quiet mode no

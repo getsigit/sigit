@@ -154,6 +154,11 @@ const XCODE_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// can't blow up the model's context. Matches the spirit of the file-read cap.
 const RESULT_CHAR_LIMIT: usize = 30_000;
 
+/// The most MCP tool definitions, in bytes, an on-device model is offered.
+/// Every definition is in every prompt, and a long prompt runs a large model
+/// out of GPU memory (#5).
+const ON_DEVICE_TOOL_BYTES: usize = 8_000;
+
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// A tool discovered on an MCP server, in siGit's flattened form.
@@ -867,17 +872,63 @@ pub fn is_mcp_tool(name: &str) -> bool {
 pub fn tool_specs() -> Vec<ToolSpec> {
     let session = session_servers();
     let startup = MCP.get().map(|mcp| mcp.servers.as_slice()).unwrap_or(&[]);
-    let mut specs = Vec::new();
-    for server in startup.iter().chain(session.0.iter()) {
-        for tool in server.tools().iter() {
-            specs.push(ToolSpec {
-                name: tool.full_name.clone(),
-                description: tool.description.clone(),
-                parameters_schema: tool.parameters_schema.clone(),
-            });
-        }
-    }
-    specs
+    startup
+        .iter()
+        .chain(session.0.iter())
+        .flat_map(server_specs)
+        .collect()
+}
+
+/// The [`tool_specs`] an on-device model is offered: whole servers, in order,
+/// while they fit in [`ON_DEVICE_TOOL_BYTES`]. A server that does not fit is
+/// left out entirely, since half of its tools could be useless without the
+/// rest, and `/mcp` says so.
+pub fn on_device_tool_specs() -> Vec<ToolSpec> {
+    let session = session_servers();
+    let startup = MCP.get().map(|mcp| mcp.servers.as_slice()).unwrap_or(&[]);
+    let servers: Vec<Vec<ToolSpec>> = startup
+        .iter()
+        .chain(session.0.iter())
+        .map(server_specs)
+        .collect();
+    let fits = fits_on_device(&servers);
+    servers
+        .into_iter()
+        .zip(fits)
+        .filter_map(|(specs, fits)| fits.then_some(specs))
+        .flatten()
+        .collect()
+}
+
+fn server_specs(server: &ServerConn) -> Vec<ToolSpec> {
+    server
+        .tools()
+        .iter()
+        .map(|tool| ToolSpec {
+            name: tool.full_name.clone(),
+            description: tool.description.clone(),
+            parameters_schema: tool.parameters_schema.clone(),
+        })
+        .collect()
+}
+
+/// For each server's tools, whether an on-device model is offered them.
+fn fits_on_device(servers: &[Vec<ToolSpec>]) -> Vec<bool> {
+    let mut left = ON_DEVICE_TOOL_BYTES;
+    servers
+        .iter()
+        .map(|specs| {
+            let bytes: usize = specs
+                .iter()
+                .map(|spec| spec.name.len() + spec.description.len() + spec.parameters_schema.len())
+                .sum();
+            let fits = bytes <= left;
+            if fits {
+                left -= bytes;
+            }
+            fits
+        })
+        .collect()
 }
 
 /// Execute an MCP tool call by name, returning text to feed back to the model.
@@ -1148,7 +1199,14 @@ fn summarize_servers(startup: &[ServerConn], session: &[ServerConn]) -> String {
         "{} MCP server(s), {total_tools} tool(s) available:",
         all().count()
     )];
+    let specs: Vec<Vec<ToolSpec>> = all().map(server_specs).collect();
+    let fits = fits_on_device(&specs);
     for (index, server) in all().enumerate() {
+        let on_device = if crate::on_device::AVAILABLE && !fits[index] {
+            ", too large to offer to on-device models"
+        } else {
+            ""
+        };
         let origin = if index >= startup.len() {
             ", from the editor"
         } else {
@@ -1161,7 +1219,7 @@ fn summarize_servers(startup: &[ServerConn], session: &[ServerConn]) -> String {
             )),
             None => {
                 lines.push(format!(
-                    "- {} ({}{origin}) — {} tool(s)",
+                    "- {} ({}{origin}) — {} tool(s){on_device}",
                     server.name,
                     server.endpoint,
                     server.tools().len()
@@ -1178,6 +1236,28 @@ fn summarize_servers(startup: &[ServerConn], session: &[ServerConn]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_device_budget_leaves_out_whole_servers() {
+        let server = |tools: usize, bytes: usize| -> Vec<ToolSpec> {
+            (0..tools)
+                .map(|_| ToolSpec {
+                    name: String::new(),
+                    description: "d".repeat(bytes),
+                    parameters_schema: String::new(),
+                })
+                .collect()
+        };
+        // The second server does not fit; the third still does.
+        let servers = [
+            server(2, ON_DEVICE_TOOL_BYTES / 4),
+            server(10, ON_DEVICE_TOOL_BYTES / 4),
+            server(1, ON_DEVICE_TOOL_BYTES / 2),
+            server(1, 1),
+            Vec::new(),
+        ];
+        assert_eq!(fits_on_device(&servers), [true, false, true, false, true]);
+    }
 
     #[test]
     fn is_mcp_tool_detects_prefix() {

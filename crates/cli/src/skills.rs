@@ -33,6 +33,11 @@ pub const SKILL_TOOL_NAME: &str = "skill";
 /// Hard cap on how many skills we advertise, to bound the tool description size.
 const MAX_ADVERTISED_SKILLS: usize = 100;
 
+/// The largest skill list, in bytes, an on-device model gets with descriptions.
+/// A longer one is cut to names, since the list is in every prompt and a long
+/// prompt runs a large model out of GPU memory (#5).
+const ON_DEVICE_SKILL_LIST_BYTES: usize = 4_000;
+
 /// A discovered skill: its identifying metadata plus where it lives on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skill {
@@ -72,7 +77,25 @@ pub fn skill_tool_schema() -> Value {
 
 /// Build the `skill` tool description, embedding the discovery list (each skill's
 /// `name` and `description`) so the model can decide when to activate one.
-pub fn skill_tool_description(skills: &[Skill]) -> String {
+/// `on_device` drops the descriptions when they would make the list longer than
+/// [`ON_DEVICE_SKILL_LIST_BYTES`].
+pub fn skill_tool_description(skills: &[Skill], on_device: bool) -> String {
+    let skills = &skills[..skills.len().min(MAX_ADVERTISED_SKILLS)];
+    let described_bytes: usize = skills
+        .iter()
+        .map(|skill| skill.name.len() + skill.description.len() + "- : \n".len())
+        .sum();
+    if on_device && described_bytes > ON_DEVICE_SKILL_LIST_BYTES {
+        let names: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
+        return format!(
+            "Load the full instructions of an Agent Skill, a packaged workflow for one \
+             kind of task. Call it with a skill's `name` when the user asks for that skill \
+             or the name clearly matches the task, then follow the instructions it \
+             returns.\n\nAvailable skills: {}",
+            names.join(", ")
+        );
+    }
+
     let mut out = String::from(
         "Activate an Agent Skill to load its full instructions into context. \
          Skills are reusable, on-demand capabilities — specialized knowledge and \
@@ -84,7 +107,7 @@ pub fn skill_tool_description(skills: &[Skill]) -> String {
          the descriptions below; follow its instructions over your defaults.\n\n\
          Available skills:\n",
     );
-    for skill in skills.iter().take(MAX_ADVERTISED_SKILLS) {
+    for skill in skills {
         out.push_str("- ");
         out.push_str(&skill.name);
         out.push_str(": ");
@@ -512,9 +535,34 @@ mod tests {
             compatibility: None,
             dir: PathBuf::from("/x/pdf-processing"),
         }];
-        let desc = skill_tool_description(&skills);
-        assert!(desc.contains("Available skills:"));
-        assert!(desc.contains("- pdf-processing: Extract PDF text"));
+        // A short list keeps its descriptions on-device too.
+        for on_device in [false, true] {
+            let desc = skill_tool_description(&skills, on_device);
+            assert!(desc.contains("Available skills:"));
+            assert!(desc.contains("- pdf-processing: Extract PDF text"));
+        }
+    }
+
+    #[test]
+    fn a_long_skill_list_is_names_only_on_device() {
+        let skills: Vec<Skill> = (0..80)
+            .map(|index| Skill {
+                name: format!("skill-{index}"),
+                description: "d".repeat(800),
+                license: None,
+                compatibility: None,
+                dir: PathBuf::from("/x"),
+            })
+            .collect();
+
+        let on_device = skill_tool_description(&skills, true);
+        assert!(on_device.len() < ON_DEVICE_SKILL_LIST_BYTES);
+        assert!(on_device.contains("skill-0, skill-1"));
+        assert!(on_device.ends_with("skill-79"));
+        assert!(!on_device.contains("ddd"));
+
+        let remote = skill_tool_description(&skills, false);
+        assert!(remote.contains(&format!("- skill-79: {}", "d".repeat(800))));
     }
 
     #[test]
