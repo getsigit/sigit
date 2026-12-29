@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A GPU that runs out of memory is now reported as that.** An on-device model
+  used to carry on with the unfinished result and fail later with a sampling
+  error. `candle-metal-kernels` 0.11.1 checks for the failure.
+
 ## 1.7.13
 
 A clearer error when an on-device model fails, and an optional build without the

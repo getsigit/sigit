@@ -531,6 +531,13 @@ fn chat_messages_transcript(history: &[ChatMessage]) -> String {
 /// index and a probability, which gives the user nothing to act on (#5).
 fn reply_error(error: impl std::fmt::Display) -> BackendError {
     let error = error.to_string();
+    // Metal names the failed command buffer, which means little to the user.
+    if error.contains("ErrorOutOfMemory") {
+        log::error!("on-device model ran out of GPU memory: {error}");
+        return "The GPU ran out of memory, so there is no reply. Start a new thread or \
+                pick a smaller model with /models."
+            .to_string();
+    }
     // The CPU sampler and the Metal top-k path each word it their own way.
     let invalid_logits =
         error.contains("NaN/Inf logits") || error.contains("top-k softmax normalizer");
@@ -657,6 +664,16 @@ mod tests {
         let message = reply_error("inference error: invalid Metal top-k softmax normalizer");
         assert!(message.contains("/models"), "{message}");
         assert!(!message.contains("softmax"), "{message}");
+    }
+
+    #[test]
+    fn reply_error_replaces_the_metal_out_of_memory_message() {
+        let message = reply_error(
+            "inference error: Metal error Command buffer had following error: \
+             Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)",
+        );
+        assert!(message.contains("GPU ran out of memory"), "{message}");
+        assert!(!message.contains("kIOGPU"), "{message}");
     }
 
     #[test]
